@@ -331,7 +331,7 @@ src/
   upstream/              DeepAI lane identity, transport, catalog, SSE client
   api/                   OpenAI, Anthropic and dashboard JSON routes
   web/models-page.js     server-rendered public model catalogue
-public/                  dashboard assets and en/pl locales
+public/                  dashboard assets and en/pl/de/es/hi locales
 test/                    integration suite with a stub upstream
 ```
 
@@ -345,7 +345,7 @@ test/                    integration suite with a stub upstream
   means the pasted address is incomplete; `exchange_failed` means DeepAI
   refused the code; `social_login_required` means the DeepAI account has no
   Google or Apple login; `social_check_failed` means DeepAI could not confirm
-  that login; `not_allowed` means access is closed or the allowlist rejected it.
+  that login; `not_allowed` means the allowlist rejected it.
 - **401 from the API**: the key is wrong, expired, deleted, or its owner is no
   longer allowed by the current allowlist.
 - **429 `quota_exceeded`**: the key reached its request/token limit for its

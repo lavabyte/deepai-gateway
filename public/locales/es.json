@@ -48,10 +48,10 @@
   "auth.generic": "No se pudo iniciar sesión. Inténtalo de nuevo.",
   "overview.title": "Resumen",
   "overview.subtitle": "Solicitudes, tokens y latencia de esta cuenta. Las cifras se actualizan al recargar.",
-  "overview.range.1d": "24 horas",
-  "overview.range.7d": "7 días",
-  "overview.range.30d": "30 días",
-  "overview.range.90d": "90 días",
+  "overview.range.1d": "24h",
+  "overview.range.7d": "7d",
+  "overview.range.30d": "30d",
+  "overview.range.90d": "90d",
   "overview.requests": "Solicitudes",
   "overview.success": "Tasa de éxito",
   "overview.tokens": "Tokens",
@@ -137,8 +137,6 @@
   "docs.anthropic": "Compatible con Anthropic",
   "docs.openaiDesc": "Apunta cualquier SDK de OpenAI a esta URL base, o usa curl:",
   "docs.anthropicDesc": "Apunta un SDK de Anthropic a esta URL base, o usa curl:",
-  "docs.note": "Sustituye el marcador de la clave por una clave real. El streaming funciona con ambas API; añade \"stream\": true al cuerpo JSON.",
-  "docs.sdkNote": "SDK: configura baseURL con la URL de la puerta de enlace y apiKey con tu clave. Para Anthropic configura ANTHROPIC_BASE_URL y ANTHROPIC_API_KEY.",
   "models.title": "Modelos",
   "models.subtitle": "Todos los modelos que el origen ofrece actualmente a esta puerta de enlace. La disponibilidad depende de tu cuenta de DeepAI.",
   "models.empty": "El catálogo está vacío ahora mismo. Recarga en un momento.",
@@ -166,5 +164,8 @@
   "overview.estimatedValue": "Valor estimado",
   "overview.estimatedValueFoot": "Precios de referencia, no un cobro de DeepAI.",
   "currency.unavailable": "No hay tipo de cambio disponible; las cantidades siguen en USD.",
-  "currency.rateNote": "Tipo de cambio del {when}, mostrado en {code}."
+  "currency.rateNote": "Tipo de cambio del {when}, mostrado en {code}.",
+  "account.active": "Activa",
+  "account.signedInAs": "Cuenta de DeepAI",
+  "account.versionLabel": "Versión"
 }

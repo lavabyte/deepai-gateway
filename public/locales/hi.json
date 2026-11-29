@@ -48,10 +48,10 @@
   "auth.generic": "साइन-इन विफल। फिर कोशिश करें।",
   "overview.title": "अवलोकन",
   "overview.subtitle": "इस खाते के अनुरोध, टोकन और विलंब। रीलोड करने पर संख्याएँ अपडेट होती हैं।",
-  "overview.range.1d": "24 घंटे",
-  "overview.range.7d": "7 दिन",
-  "overview.range.30d": "30 दिन",
-  "overview.range.90d": "90 दिन",
+  "overview.range.1d": "24h",
+  "overview.range.7d": "7d",
+  "overview.range.30d": "30d",
+  "overview.range.90d": "90d",
   "overview.requests": "अनुरोध",
   "overview.success": "सफलता दर",
   "overview.tokens": "टोकन",
@@ -137,8 +137,6 @@
   "docs.anthropic": "Anthropic-संगत",
   "docs.openaiDesc": "किसी भी OpenAI SDK को इस बेस URL पर लगाएँ, या curl इस्तेमाल करें:",
   "docs.anthropicDesc": "किसी Anthropic SDK को इस बेस URL पर लगाएँ, या curl इस्तेमाल करें:",
-  "docs.note": "कुंजी प्लेसहोल्डर को असली कुंजी से बदलें। दोनों API में स्ट्रीमिंग काम करती है; JSON बॉडी में \"stream\": true जोड़ें।",
-  "docs.sdkNote": "SDK: baseURL को गेटवे URL पर और apiKey को अपनी कुंजी पर सेट करें। Anthropic के लिए ANTHROPIC_BASE_URL और ANTHROPIC_API_KEY सेट करें।",
   "models.title": "मॉडल",
   "models.subtitle": "हर वह मॉडल जो अपस्ट्रीम अभी इस गेटवे को देता है। उपलब्धता आपके DeepAI खाते पर निर्भर है।",
   "models.empty": "कैटलॉग अभी खाली है। थोड़ी देर में रीलोड करें।",
@@ -166,5 +164,8 @@
   "overview.estimatedValue": "अनुमानित मूल्य",
   "overview.estimatedValueFoot": "संदर्भ कीमतें, DeepAI का शुल्क नहीं।",
   "currency.unavailable": "विनिमय दर उपलब्ध नहीं; राशियाँ USD में रहेंगी।",
-  "currency.rateNote": "{when} की दर, {code} में दिखाई गई।"
+  "currency.rateNote": "{when} की दर, {code} में दिखाई गई।",
+  "account.active": "सक्रिय",
+  "account.signedInAs": "DeepAI खाता",
+  "account.versionLabel": "संस्करण"
 }

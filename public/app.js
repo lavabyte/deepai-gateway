@@ -1,9 +1,9 @@
 const LOCALES = [
-  { code: 'en', label: 'EN', name: 'English' },
-  { code: 'pl', label: 'PL', name: 'Polski' },
-  { code: 'de', label: 'DE', name: 'Deutsch' },
-  { code: 'es', label: 'ES', name: 'Español' },
-  { code: 'hi', label: 'HI', name: 'हिन्दी' },
+  { code: 'en', flag: '🇬🇧', name: 'English' },
+  { code: 'pl', flag: '🇵🇱', name: 'Polski' },
+  { code: 'de', flag: '🇩🇪', name: 'Deutsch' },
+  { code: 'es', flag: '🇪🇸', name: 'Español' },
+  { code: 'hi', flag: '🇮🇳', name: 'हिन्दी' },
 ];
 const LOCALE_KEY = 'deepai-gateway-locale';
 const CURRENCIES = [
@@ -256,7 +256,9 @@ function applyStaticText() {
 
 function renderLocaleButton() {
   const entry = localeEntry(state.locale);
-  localeFlag.textContent = entry.label;
+  localeFlag.textContent = entry.flag;
+  localeButton.title = entry.name;
+  localeButton.setAttribute('aria-label', entry.name);
   localeButton.setAttribute('aria-expanded', localeMenu.hidden ? 'false' : 'true');
   clear(localeMenu);
   for (const option of LOCALES) {
@@ -264,7 +266,9 @@ function renderLocaleButton() {
       class: `picker__option${option.code === state.locale ? ' is-active' : ''}`,
       role: 'option',
       type: 'button',
-      text: option.name,
+      text: option.flag,
+      title: option.name,
+      attrs: { 'aria-label': option.name, 'aria-selected': String(option.code === state.locale) },
       on: {
         click: async () => {
           closeLocaleMenu();
@@ -481,19 +485,17 @@ async function render() {
     }
   }
   if (renderId !== state.renderId) return;
-  if (state.session?.signedIn !== true) {
-    renderSignIn();
-    return;
-  }
   try {
-    if (state.route === 'keys') {
-      state.keys = await api('/api/panel/keys');
-      if (renderId !== state.renderId) return;
-      renderKeys();
-    } else if (state.route === 'models') {
+    if (state.route === 'models') {
       state.models = await api('/api/panel/models');
       if (renderId !== state.renderId) return;
       renderModels();
+    } else if (state.session?.signedIn !== true) {
+      renderSignIn();
+    } else if (state.route === 'keys') {
+      state.keys = await api('/api/panel/keys');
+      if (renderId !== state.renderId) return;
+      renderKeys();
     } else {
       state.summary = await api(`/api/panel/summary?range=${encodeURIComponent(state.range)}`);
       if (renderId !== state.renderId) return;
@@ -619,7 +621,7 @@ function metricCard(label, value, foot) {
 }
 
 function rangeBar() {
-  return h('div', { class: 'row row--wrap' },
+  return h('div', { class: 'range-bar' },
     ...RANGES.map((range) => h('button', {
       class: `btn btn--sm ${state.range === range ? 'btn--primary' : 'btn--secondary'}`,
       type: 'button',
@@ -719,28 +721,43 @@ function renderOverview() {
         ))),
       ));
 
-  const account = section(t('account.title'), null,
+  const account = accountCard(data);
+
+  clear(view);
+  view.append(...[
+    head,
+    metrics,
+    currencyNote(),
+    h('div', { class: 'grid grid--main mt-3' },
+      section(t('overview.modelsTitle'), t('overview.modelsSub'), h('div', { class: 'mt-2' }, modelRows)),
+      h('div', { class: 'stack' }, account, chart),
+    ),
+    h('div', { class: 'mt-3' },
+      section(t('overview.recentTitle'), t('overview.recentSub'), h('div', { class: 'mt-2' }, recentRows)),
+    ),
+  ].filter(Boolean));
+}
+
+function accountCard(data) {
+  return h('section', { class: 'card' },
+    h('div', { class: 'card__head' },
+      h('div', {},
+        h('h2', { class: 'card__title', text: t('account.title') }),
+        h('div', { class: 'card__sub truncate', text: `${t('account.signedInAs')} · ${data.account.email}` }),
+      ),
+      h('span', { class: 'badge badge--green' }, h('span', { class: 'dot' }), t('account.active')),
+    ),
     h('div', { class: 'stack mt-2' },
-      accountRow(t('account.email'), data.account.email),
       accountRow(t('account.provider'), data.account.provider === 'deepai' ? 'DeepAI' : data.account.provider),
       accountRow(t('account.memberSince'), formatDateOnly(data.account.created_at)),
       accountRow(t('account.lastSeen'), formatDateTime(data.account.last_seen_at)),
       accountRow(t('account.keys'), t('account.keysValue', { count: data.keys.count, max: data.keys.max })),
       accountRow(t('account.upstream'), data.server.upstream_configured ? t('account.upstreamReady') : t('account.upstreamMissing')),
       accountRow(t('account.baseUrl'), data.server.base_url),
-      accountRow(t('account.version'), t('account.version', { version: data.server.version })),
+      accountRow(t('account.versionLabel'), t('account.version', { version: data.server.version })),
     ),
     h('div', { class: 'tiny muted mt-3', text: t('account.retention', { days: data.limits.usage_retention_days }) }),
   );
-
-  clear(view);
-  view.append(head, metrics, currencyNote(), chart, h('div', { class: 'grid grid--main mt-3' },
-    h('div', { class: 'stack' },
-      section(t('overview.modelsTitle'), t('overview.modelsSub'), h('div', { class: 'mt-2' }, modelRows)),
-      section(t('overview.recentTitle'), t('overview.recentSub'), h('div', { class: 'mt-2' }, recentRows)),
-    ),
-    account,
-  ));
 }
 
 function accountRow(label, value) {
@@ -872,8 +889,6 @@ function docsSection(data) {
         h('div', { class: 'mt-3' }, snippet(anthropic)),
       ),
     ),
-    h('div', { class: 'note note--info', text: t('docs.note') }),
-    h('div', { class: 'tiny muted', text: t('docs.sdkNote') }),
   );
 }
 
@@ -1073,7 +1088,7 @@ function openKeyModal(existing) {
     field(t('keys.name'), name),
     h('div', { class: 'grid grid--2' },
       field(t('keys.expiry'), expirySelect),
-      field(t('keys.window'), window),
+      field(t('keys.window'), windowSelect),
     ),
     h('div', { class: 'grid grid--2' },
       field(t('keys.limitRequests'), requestLimit),

@@ -27,6 +27,14 @@ export function registerPanelRoutes(router, context) {
     }
   };
 
+  const open = (handler) => async (ctx) => {
+    try {
+      await handler(ctx);
+    } catch (error) {
+      sendPanelError(ctx.res, logger, error);
+    }
+  };
+
   router.get('/api/panel/summary', wrap(async ({ req, res, url, session }) => {
     const rangeName = url.searchParams.get('range') ?? '7d';
     const range = Object.hasOwn(RANGES, rangeName) ? RANGES[rangeName] : RANGES['7d'];
@@ -37,7 +45,7 @@ export function registerPanelRoutes(router, context) {
     json(res, 200, keyList(db, catalog, config, session.user));
   }));
 
-  router.get('/api/panel/models', wrap(async ({ res }) => {
+  router.get('/api/panel/models', open(async ({ res }) => {
     let models;
     try {
       models = await catalog.ensure();
@@ -125,9 +133,9 @@ function summary(db, catalog, config, upstream, user, range) {
   const successfulRequests = Number(totals?.ok ?? 0);
   const firstTokenSamples = Number(totals?.first_count ?? 0);
 
-  const bucketRows = stmt(db, `SELECT CAST(created_at / ? AS INTEGER) AS bucket,
+  const bucketRows = stmt(db, `SELECT CAST(created_at / ? AS INTEGER) * ? AS bucket,
     COUNT(*) AS requests, COALESCE(SUM(ok), 0) AS ok, COALESCE(SUM(total_tokens), 0) AS tokens
-    FROM usage WHERE user_id = ? AND created_at >= ? GROUP BY bucket ORDER BY bucket`).all(range.bucketMs, user.id, since);
+    FROM usage WHERE user_id = ? AND created_at >= ? GROUP BY bucket ORDER BY bucket`).all(range.bucketMs, range.bucketMs, user.id, since);
   const rowsByBucket = new Map(bucketRows.map((row) => [Number(row.bucket), row]));
   const series = [];
   for (let index = 0; index < range.buckets; index += 1) {

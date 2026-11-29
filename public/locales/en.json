@@ -48,10 +48,10 @@
   "auth.generic": "Sign-in failed. Try again.",
   "overview.title": "Overview",
   "overview.subtitle": "Requests, tokens and latency for this account. Numbers update when you reload.",
-  "overview.range.1d": "24 hours",
-  "overview.range.7d": "7 days",
-  "overview.range.30d": "30 days",
-  "overview.range.90d": "90 days",
+  "overview.range.1d": "24h",
+  "overview.range.7d": "7d",
+  "overview.range.30d": "30d",
+  "overview.range.90d": "90d",
   "overview.requests": "Requests",
   "overview.success": "Success rate",
   "overview.tokens": "Tokens",
@@ -137,8 +137,6 @@
   "docs.anthropic": "Anthropic-compatible",
   "docs.openaiDesc": "Point any OpenAI SDK at this base URL, or use curl:",
   "docs.anthropicDesc": "Point an Anthropic SDK at this base URL, or use curl:",
-  "docs.note": "Replace the key placeholder with a real key. Streaming works with both APIs; add \"stream\": true to the JSON body.",
-  "docs.sdkNote": "SDKs: set baseURL to the gateway URL and apiKey to your key. For Anthropic set ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY.",
   "models.title": "Models",
   "models.subtitle": "Every model the upstream currently offers to this gateway. Availability follows your DeepAI account.",
   "models.empty": "The catalogue is empty right now. Reload in a moment.",
@@ -166,5 +164,8 @@
   "overview.estimatedValue": "Estimated value",
   "overview.estimatedValueFoot": "Reference prices, not a DeepAI charge.",
   "currency.unavailable": "No exchange rate is available; amounts stay in USD.",
-  "currency.rateNote": "Rate from {when}, shown in {code}."
+  "currency.rateNote": "Rate from {when}, shown in {code}.",
+  "account.active": "Active",
+  "account.signedInAs": "DeepAI account",
+  "account.versionLabel": "Version"
 }

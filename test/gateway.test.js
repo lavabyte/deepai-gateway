@@ -60,6 +60,9 @@ describe('gateway integration', () => {
       VALUES ('deepai', 'subject-test', 'test@example.com', ?, ?)`).run(now, now);
     const userId = Number(result.lastInsertRowid);
     sessionToken = createSession(db, userId, 3_600_000).token;
+    db.prepare(`INSERT INTO usage
+      (user_id, endpoint, model, status, ok, input_tokens, output_tokens, total_tokens, duration_ms, created_at)
+      VALUES (?, '/v1/chat/completions', 'deepseek-v4.1-flash', 200, 1, 8, 2, 10, 40, ?)`).run(userId, now);
     db.close();
   });
 
@@ -102,6 +105,13 @@ describe('gateway integration', () => {
   test('panel requires a session', async () => {
     const response = await fetch(`${baseUrl}/api/panel/summary`);
     assert.equal(response.status, 401);
+  });
+
+  test('model catalogue is public', async () => {
+    const response = await fetch(`${baseUrl}/api/panel/models`);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.ok(body.models.some((model) => model.id === 'stub-chat'));
   });
 
   test('sign-in starts at the DeepAI callback endpoint', async () => {
@@ -212,6 +222,7 @@ describe('gateway integration', () => {
     assert.equal(summary.body.account.email, 'test@example.com');
     assert.equal(summary.body.keys.count, 0);
     assert.equal(typeof summary.body.totals.estimated_usd, 'number');
+    assert.equal(summary.body.series.reduce((total, point) => total + point.requests, 0), 1);
     assert.ok(summary.body.catalog.models >= 2);
     const keys = await panel('/api/panel/keys');
     assert.equal(keys.status, 200);
