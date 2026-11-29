@@ -14,6 +14,7 @@ import { ConcurrencyGate, RateLimiter } from './http/limiter.js';
 import { installIdentity } from './upstream/identity.js';
 import { createTransport } from './upstream/transport.js';
 import { Catalog, publicModel } from './upstream/catalog.js';
+import { newestUpstreamKey } from './upstream/account.js';
 import { UpstreamClient } from './upstream/client.js';
 import { registerAuthRoutes } from './auth/routes.js';
 import { registerPanelRoutes } from './api/panel.js';
@@ -47,6 +48,7 @@ const transport = createTransport({
 
 const catalog = new Catalog({
   keys: config.upstream.keys,
+  fallbackKey: () => newestUpstreamKey(db),
   laneVersion: config.upstream.laneVersion,
   origin: config.upstream.origin,
   logger,
@@ -65,8 +67,20 @@ const apiLimiter = config.limits.requestsPerMinute > 0
   : null;
 
 const router = new Router();
-registerAuthRoutes(router, { config, db, logger, fetchImpl: transport.fetch });
-registerPanelRoutes(router, { config, db, logger, catalog, upstream });
+registerAuthRoutes(router, {
+  config,
+  db,
+  logger,
+  fetchImpl: transport.fetch,
+  onSignIn: () => {
+    catalog.warm().catch((error) => {
+      logger.warn(`model catalog after sign-in: ${error?.message ?? error}`);
+    });
+  },
+});
+registerPanelRoutes(router, {
+  config, db, logger, catalog, upstream, fetchImpl: transport.fetch,
+});
 registerOpenAIRoutes(router, {
   config, db, logger, catalog, upstream, gate, bodyGate, limiter: apiLimiter,
 });
@@ -247,7 +261,13 @@ server.on('error', (error) => {
 
 catalog.ensure()
   .then((models) => logger.info(`catalog ready: ${models.length} models`))
-  .catch((error) => logger.warn(`catalog not ready: ${error.message}`));
+  .catch((error) => {
+    if (error?.code === 'no_upstream_key') {
+      logger.info('catalog waits for a DeepAI sign-in or DEEPAI_API_KEYS');
+    } else {
+      logger.warn(`catalog not ready: ${error.message}`);
+    }
+  });
 catalog.start();
 
 let closing = false;

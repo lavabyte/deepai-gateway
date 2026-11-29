@@ -16,6 +16,13 @@ export function publicUser(row) {
     provider: row.provider,
     created_at: row.created_at,
     last_seen_at: row.last_seen_at,
+    isPro: row.is_pro === 1,
+    hasUpstreamKey: typeof row.upstream_key === 'string' && row.upstream_key !== '',
+    balance: row.balance ?? null,
+    granted: row.granted ?? null,
+    refreshAt: row.refresh_at ?? null,
+    checkedAt: row.checked_at === null || row.checked_at === undefined ? null : Number(row.checked_at),
+    accessIssue: row.metering ?? null,
   };
 }
 

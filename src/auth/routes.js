@@ -11,6 +11,8 @@ import { requestCookie } from '../http/cookie.js';
 import { isCrossOrigin } from '../http/origin.js';
 import { RateLimiter } from '../http/limiter.js';
 import { codeHeaders, noteCheckIn } from '../upstream/identity.js';
+import { readTextBounded } from '../upstream/wire.js';
+import { allowanceFromPayload, saveUpstreamAccount } from '../upstream/account.js';
 
 const FLOW_TTL_MS = 5 * 60_000;
 const MAX_FLOWS = 64;
@@ -30,6 +32,7 @@ const RETRYABLE_CONNECT_CODES = new Set([
 export function registerAuthRoutes(router, context) {
   const { config, db, logger } = context;
   const fetchImpl = context.fetchImpl ?? globalThis.fetch;
+  const onSignIn = context.onSignIn ?? (() => {});
   const flows = new Map();
   const limiter = new RateLimiter({
     limit: config.auth.loginAttempts,
@@ -131,16 +134,21 @@ export function registerAuthRoutes(router, context) {
       return { ok: false, code: 'not_allowed', status: 403 };
     }
     const socialStatus = await socialLoginStatus(fetchImpl, config, exchange.apiKey);
-    if (socialStatus === 'required') {
+    if (socialStatus.status === 'required') {
       logger.warn('DeepAI sign-in requires a social account');
       return { ok: false, code: 'social_login_required', status: 403 };
     }
-    if (socialStatus === 'unavailable') {
-      logger.warn('DeepAI sign-in could not verify the social account');
-      return { ok: false, code: 'social_check_failed', status: 503 };
+    if (socialStatus.status === 'unavailable') {
+      logger.warn('DeepAI sign-in could not read the account allowance; signing in anyway');
     }
-    const user = upsertUser(db, username);
+    const user = upsertUser(db, username, {
+      apiKey: exchange.apiKey,
+      isPro: exchange.isPro,
+      allowance: socialStatus.allowance,
+      issue: socialStatus.status === 'unavailable' ? 'unreachable' : null,
+    });
     const session = createSession(db, user.id, config.auth.sessionTtlMs);
+    onSignIn({ user, apiKey: exchange.apiKey });
     return { ok: true, user, session };
   };
 
@@ -221,7 +229,7 @@ export function registerAuthRoutes(router, context) {
       expiresAt: session?.expiresAt ?? null,
       callbackUrl: loopbackCallbackUrl(advertisedCallbackPort(Number(req.socket?.localPort) || config.port)),
       allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
-      upstreamConfigured: config.upstream.keys.length > 0,
+      upstreamConfigured: config.upstream.keys.length > 0 || session?.user.hasUpstreamKey === true,
       baseUrl: config.publicUrl,
       version: config.version,
     });
@@ -286,7 +294,13 @@ async function exchangeCode(fetchImpl, origin, code) {
     failure.status = response.status;
     throw failure;
   }
-  const payload = await response.json();
+  const text = await readTextBounded(response, 64 * 1024);
+  let payload = null;
+  try {
+    payload = JSON.parse(text);
+  } catch {
+    payload = null;
+  }
   if (payload === null || typeof payload !== 'object'
     || typeof payload.api_key !== 'string' || payload.api_key.length > 4096
     || payload.api_key === '' || /[\r\n]/.test(payload.api_key)) {
@@ -295,6 +309,7 @@ async function exchangeCode(fetchImpl, origin, code) {
   return {
     apiKey: payload.api_key,
     username: typeof payload.username === 'string' ? payload.username : '',
+    isPro: payload.is_pro === true,
   };
 }
 
@@ -314,15 +329,27 @@ async function socialLoginStatus(fetchImpl, config, apiKey) {
       redirect: 'error',
       signal: AbortSignal.timeout(8_000),
     });
-    const payload = await response.json().catch(() => null);
-    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return 'unavailable';
+    const text = await readTextBounded(response, 64 * 1024).catch(() => '');
+    let payload = null;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = null;
+    }
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+      return { status: 'unavailable', allowance: null };
+    }
     noteCheckIn(payload);
     if (payload.error !== undefined && payload.error !== null) {
-      return payload.error.code === 'social_login_required' ? 'required' : 'unavailable';
+      return payload.error.code === 'social_login_required'
+        ? { status: 'required', allowance: null }
+        : { status: 'unavailable', allowance: null };
     }
-    return response.ok ? 'allowed' : 'unavailable';
+    return response.ok
+      ? { status: 'allowed', allowance: allowanceFromPayload(payload) }
+      : { status: 'unavailable', allowance: null };
   } catch {
-    return 'unavailable';
+    return { status: 'unavailable', allowance: null };
   }
 }
 
@@ -334,9 +361,9 @@ function usernameForKey(apiKey) {
   return `key-${sha256(apiKey).slice(0, 16)}`;
 }
 
-function upsertUser(db, username) {
+function upsertUser(db, username, account) {
   const now = Date.now();
-  return transaction(db, () => {
+  const user = transaction(db, () => {
     const existing = stmt(db, 'SELECT * FROM users WHERE provider = ? AND subject = ?').get('deepai', username);
     if (existing !== undefined) {
       stmt(db, 'UPDATE users SET email = ?, last_seen_at = ? WHERE id = ?')
@@ -355,6 +382,17 @@ function upsertUser(db, username) {
       last_seen_at: now,
     };
   });
+  saveUpstreamAccount(db, user.id, account);
+  return {
+    ...user,
+    upstream_key: account.apiKey,
+    is_pro: account.isPro === true ? 1 : 0,
+    balance: account.allowance?.balance ?? null,
+    granted: account.allowance?.granted ?? null,
+    refresh_at: account.allowance?.refreshAt ?? null,
+    checked_at: Date.now(),
+    metering: account.issue ?? null,
+  };
 }
 
 function wantsJson(req, url) {
@@ -398,7 +436,6 @@ function clearSessionCookieValue(config) {
 
 function signInMessage(code) {
   if (code === 'social_login_required') return 'Use the Google or Apple button on DeepAI to create a social account, then try again.';
-  if (code === 'social_check_failed') return 'DeepAI could not verify the social account. Try again.';
   if (code === 'not_allowed') return 'This account is not allowed on this gateway.';
   if (code === 'expired') return 'The sign-in expired or was already used. Start again.';
   if (code === 'invalid_callback') return 'Paste the full callback address, including code and state.';

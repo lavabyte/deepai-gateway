@@ -32,7 +32,8 @@ export function authenticateKey(req, db, config, dialect = 'openai') {
     throw apiError(401, 'invalid_api_key', 'The API key is not valid.', { type: 'authentication_error' });
   }
   const row = stmt(db, `SELECT k.*, u.email AS user_email, u.provider AS user_provider,
-    u.created_at AS user_created_at, u.last_seen_at AS user_last_seen_at
+    u.created_at AS user_created_at, u.last_seen_at AS user_last_seen_at,
+    u.upstream_key AS user_upstream_key
     FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`).get(hashKey(token));
   if (row === undefined) {
     throw apiError(401, 'invalid_api_key', 'The API key is not valid.', { type: 'authentication_error' });
@@ -46,6 +47,7 @@ export function authenticateKey(req, db, config, dialect = 'openai') {
     provider: row.user_provider,
     created_at: row.user_created_at,
     last_seen_at: row.user_last_seen_at,
+    upstream_key: row.user_upstream_key,
   };
   assertAccountAllowed(config, user);
   const state = keyLimitState(db, row);

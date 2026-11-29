@@ -24,6 +24,7 @@ let sessionToken;
 let apiKey;
 let apiKeyId;
 let stubBodies = [];
+let stubAuthKeys = [];
 
 describe('gateway integration', () => {
   before(async () => {
@@ -56,8 +57,8 @@ describe('gateway integration', () => {
     const db = openDatabase(dbPath);
     const now = Date.now();
     const result = db.prepare(`INSERT INTO users
-      (provider, subject, email, created_at, last_seen_at)
-      VALUES ('deepai', 'subject-test', 'test@example.com', ?, ?)`).run(now, now);
+      (provider, subject, email, created_at, last_seen_at, upstream_key, is_pro)
+      VALUES ('deepai', 'subject-test', 'test@example.com', ?, ?, 'account-key', 1)`).run(now, now);
     const userId = Number(result.lastInsertRowid);
     sessionToken = createSession(db, userId, 3_600_000).token;
     db.prepare(`INSERT INTO usage
@@ -208,12 +209,13 @@ describe('gateway integration', () => {
     assert.equal(blocked.body.error.code, 'not_allowed');
     const unavailableFlow = await startLogin();
     const unavailable = await completeLogin(unavailableFlow, 'unavailable-code');
-    assert.equal(unavailable.status, 503);
-    assert.equal(unavailable.body.error.code, 'social_check_failed');
+    assert.equal(unavailable.status, 200);
+    assert.equal(unavailable.body.user.hasUpstreamKey, true);
+    assert.equal(unavailable.body.user.accessIssue, 'unreachable');
     const limitedFlow = await startLogin();
     const limited = await completeLogin(limitedFlow, 'limited-code');
-    assert.equal(limited.status, 503);
-    assert.equal(limited.body.error.code, 'social_check_failed');
+    assert.equal(limited.status, 200);
+    assert.equal(limited.body.user.accessIssue, 'unreachable');
   });
 
   test('panel summary, key list and models load', async () => {
@@ -321,6 +323,15 @@ describe('gateway integration', () => {
     assert.equal(response.body.usage.prompt_tokens, 12);
   });
 
+  test('API requests use the signed-in account key', async () => {
+    const response = await api('/v1/chat/completions', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${apiKey}` },
+      body: { model: 'stub-chat', messages: [{ role: 'user', content: 'account key' }] },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(stubAuthKeys.at(-1), 'account-key');
+  });
   test('OpenAI chat streams SSE and terminates with DONE', async () => {
     const response = await api('/v1/chat/completions', {
       method: 'POST',
@@ -549,6 +560,21 @@ describe('gateway integration', () => {
     assert.equal(anthropicResponse.body.type, 'error');
     assert.equal(anthropicResponse.body.error.type, 'not_found_error');
   });
+
+  test('account balance refresh and forget clear the session', async () => {
+    const refreshed = await panel('/api/panel/account/refresh', 'POST', {});
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.body.allowance.balance, '12.0');
+    assert.equal(refreshed.body.allowance.granted, '20.0');
+    const summary = await panel('/api/panel/summary');
+    assert.equal(summary.status, 200);
+    assert.equal(summary.body.account.balance, '12.0');
+    const forgotten = await panel('/api/panel/account/forget', 'POST', {});
+    assert.equal(forgotten.status, 200);
+    assert.match(forgotten.headers.get('set-cookie'), /Max-Age=0/);
+    const after = await panel('/api/panel/summary');
+    assert.equal(after.status, 401);
+  });
 });
 
 function stubHandler(req, res) {
@@ -598,15 +624,27 @@ function stubHandler(req, res) {
       res.end(JSON.stringify({ error: { code: 'rate_limited', message: 'slow down' } }));
       return;
     }
+    if (req.headers['api-key'] === 'account-key') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({
+        check_in: { nonce: '0123456789abcdef0123456789abcdef', seconds: 60 },
+        balance: '12.0',
+        granted: '20.0',
+        refresh_at: '2026-12-01T00:00:00Z',
+      }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ check_in: { nonce: '0123456789abcdef0123456789abcdef', seconds: 60 } }));
     return;
   }
-  if (req.headers['api-key'] !== UPSTREAM_KEY) {
+  const authKey = req.headers['api-key'];
+  if (authKey !== UPSTREAM_KEY && authKey !== 'account-key') {
     res.writeHead(401, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ error: { message: 'bad key' } }));
     return;
   }
+  stubAuthKeys.push(authKey);
   const chunks = [];
   req.on('data', (chunk) => chunks.push(chunk));
   req.on('end', () => {
@@ -716,7 +754,7 @@ async function panel(path, method = 'GET', body) {
   const text = await response.text();
   let parsed = null;
   try { parsed = JSON.parse(text); } catch {}
-  return { status: response.status, text, body: parsed };
+  return { status: response.status, text, body: parsed, headers: response.headers };
 }
 
 function listen(server) {

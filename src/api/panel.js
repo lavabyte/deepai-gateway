@@ -1,12 +1,13 @@
 import { readJson } from '../http/body.js';
 import { errorJson, json } from '../http/respond.js';
-import { stmt } from '../db.js';
+import { stmt, transaction } from '../db.js';
 import { insertKey, keyCount, newKey, WINDOWS } from '../keys.js';
 import { integerInRange, isPlainObject } from '../util.js';
 import { publicModel } from '../upstream/catalog.js';
 import { ApiError, apiError } from './errors.js';
 import { assertSameOrigin, panelKey, requireSession } from './shared.js';
 import { estimateUsageUsd } from '../pricing.js';
+import { refreshAccount } from '../upstream/account.js';
 
 const RANGES = Object.freeze({
   '1d': { bucketMs: 3_600_000, buckets: 24 },
@@ -17,6 +18,7 @@ const RANGES = Object.freeze({
 
 export function registerPanelRoutes(router, context) {
   const { config, db, logger, catalog, upstream } = context;
+  const fetchImpl = context.fetchImpl ?? globalThis.fetch;
 
   const wrap = (handler) => async (ctx) => {
     try {
@@ -38,7 +40,28 @@ export function registerPanelRoutes(router, context) {
   router.get('/api/panel/summary', wrap(async ({ req, res, url, session }) => {
     const rangeName = url.searchParams.get('range') ?? '7d';
     const range = Object.hasOwn(RANGES, rangeName) ? RANGES[rangeName] : RANGES['7d'];
-    json(res, 200, summary(db, catalog, config, upstream, session.user, range));
+    json(res, 200, summary(db, catalog, config, upstream, session.user, range, session.expiresAt));
+  }));
+
+  router.post('/api/panel/account/refresh', wrap(async ({ req, res, session }) => {
+    assertSameOrigin(req, config);
+    const result = await refreshAccount(db, fetchImpl, config.upstream, session.user.id);
+    if (!result.ok) {
+      const status = result.code === 'no-key' ? 400 : 502;
+      throw apiError(status, result.code ?? 'refresh_failed', result.error ?? 'The balance could not be read.');
+    }
+    json(res, 200, { allowance: result.allowance });
+  }));
+
+  router.post('/api/panel/account/forget', wrap(async ({ req, res, session }) => {
+    assertSameOrigin(req, config);
+    transaction(db, () => {
+      stmt(db, 'DELETE FROM api_keys WHERE user_id = ?').run(session.user.id);
+      stmt(db, 'DELETE FROM sessions WHERE user_id = ?').run(session.user.id);
+      stmt(db, 'DELETE FROM users WHERE id = ?').run(session.user.id);
+    });
+    res.setHeader('Set-Cookie', clearSessionCookie(config));
+    json(res, 200, { ok: true });
   }));
 
   router.get('/api/panel/keys', wrap(async ({ res, session }) => {
@@ -49,7 +72,10 @@ export function registerPanelRoutes(router, context) {
     let models;
     try {
       models = await catalog.ensure();
-    } catch {
+    } catch (error) {
+      if (error?.code === 'no_upstream_key') {
+        throw apiError(503, 'catalog_not_ready', 'Models load after the first DeepAI sign-in.');
+      }
       throw apiError(503, 'catalog_unavailable', 'The model catalog is unavailable.');
     }
     json(res, 200, {
@@ -92,6 +118,13 @@ export function registerPanelRoutes(router, context) {
   }));
 }
 
+function clearSessionCookie(config) {
+  const name = config.cookieSecure ? '__Host-dg_session' : 'dg_session';
+  const parts = [`${name}=`, 'Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax'];
+  if (config.cookieSecure) parts.push('Secure');
+  return parts.join('; ');
+}
+
 function sendPanelError(response, logger, error) {
   if (response.headersSent || response.writableEnded) {
     if (!response.destroyed) response.end();
@@ -114,7 +147,7 @@ function sendPanelError(response, logger, error) {
   errorJson(response, 500, 'internal_error', 'The dashboard hit an unexpected error.');
 }
 
-function summary(db, catalog, config, upstream, user, range) {
+function summary(db, catalog, config, upstream, user, range, sessionExpiresAt = null) {
   const now = Date.now();
   const since = Math.floor(now / range.bucketMs) * range.bucketMs - (range.buckets - 1) * range.bucketMs;
   const totals = stmt(db, `SELECT COUNT(*) AS requests,
@@ -200,7 +233,11 @@ function summary(db, catalog, config, upstream, user, range) {
   }
 
   return {
-    account: user,
+    account: {
+      ...user,
+      session_expires_at: sessionExpiresAt,
+      key_quota: { used: Number(keyStats?.count ?? 0), max: config.limits.maxKeys },
+    },
     range: RANGES['1d'] === range ? '1d' : RANGES['7d'] === range ? '7d' : RANGES['30d'] === range ? '30d' : '90d',
     since,
     totals: {
@@ -230,7 +267,7 @@ function summary(db, catalog, config, upstream, user, range) {
     server: {
       version: config.version,
       base_url: config.publicUrl,
-      upstream_configured: upstream.configured,
+      upstream_configured: upstream.configured || user.hasUpstreamKey === true,
     },
   };
 }

@@ -189,6 +189,7 @@ async function chatCompletion({ req, res, config, db, logger, catalog, upstream,
       reasoningEffort: input.reasoningEffort,
       signal: aborter.signal,
       sessionId: newId('req_'),
+      apiKey: auth.user.upstream_key,
     });
 
     const first = await events.next();

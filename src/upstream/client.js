@@ -160,15 +160,17 @@ export class UpstreamClient {
   }
 
   async *stream(params) {
-    if (this.pool.size === 0) {
+    const accountKey = typeof params.apiKey === 'string' && params.apiKey !== '' ? params.apiKey : null;
+    const pool = accountKey === null ? this.pool : new KeyPool([accountKey]);
+    if (pool.size === 0) {
       throw new UpstreamError('No upstream DeepAI key is configured.', 'NO_KEY');
     }
-    const maxAttempts = this.pool.size + 2;
+    const maxAttempts = pool.size + 2;
     const excluded = new Set();
     let lastError = null;
 
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-      const handle = this.pool.acquire(excluded);
+      const handle = pool.acquire(excluded);
       if (handle === null) break;
       const local = new AbortController();
       const signal = params.signal === undefined
@@ -207,13 +209,13 @@ export class UpstreamClient {
         const mapped = await errorFor(response, 'DeepAI Code', this.laneVersion);
         handle.release();
         if (mapped.code === 'AUTH') {
-          this.pool.cooldown(handle.entry, 10 * 60_000);
+          pool.cooldown(handle.entry, 10 * 60_000);
           excluded.add(handle.entry);
           lastError = mapped;
           continue;
         }
         if (mapped.code === 'RATE_LIMIT') {
-          this.pool.cooldown(handle.entry, Math.min(60_000, mapped.retryAfterMs ?? 30_000));
+          pool.cooldown(handle.entry, Math.min(60_000, mapped.retryAfterMs ?? 30_000));
           excluded.add(handle.entry);
           lastError = mapped;
           continue;

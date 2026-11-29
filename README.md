@@ -37,9 +37,11 @@ DeepAI invoice.
 ## Requirements
 
 - Node.js **24 or newer** and npm. `node:sqlite` is used directly.
-- A DeepAI Code account/API key for the upstream.
-- A DeepAI account for dashboard sign-in. Google and Apple accounts work
-  through DeepAI's own login page.
+- A DeepAI account with DeepAI Code access. Google and Apple accounts work
+  through DeepAI's own login page. Signing in stores that account's upstream
+  key so the gateway can call DeepAI on its behalf.
+- No pre-issued upstream key is required. `DEEPAI_API_KEYS` remains available
+  for an operator-owned key pool, but the normal setup is to sign in once.
 - TLS in production. The API keys travel in HTTP headers.
 
 A single small process is enough. The database is a local file; there is no
@@ -51,7 +53,8 @@ Redis, Postgres, Docker requirement or reverse-proxy dependency.
 git clone https://github.com/lavabyte/deepai-gateway.git deepai-gateway
 cd deepai-gateway
 cp .env.example .env
-# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL
+# edit .env: set PUBLIC_URL
+# optional: DEEPAI_API_KEYS=...                  (operator-owned upstream keys)
 # optional: AUTH_ALLOWED_EMAILS=you@example.com   (restrict sign-in)
 npm install --omit=dev
 npm start
@@ -64,13 +67,16 @@ Open `PUBLIC_URL` in a browser, sign in, create a key, and call the API.
 runs the integration suite on an ephemeral port. The lockfile is not committed;
 `npm install` resolves the dependency range and writes it locally.
 
-### Upgrading from 1.x
+### Upgrading
 
-The v1 database is migrated in place. Old Google and Apple identities, keys
-and sessions stay in the database, but the new DeepAI sign-in creates a
-separate account keyed by the DeepAI name. Export or rotate any keys you still
-need before upgrading; old keys remain stored but are no longer shown in the
-dashboard, and their access follows the policy below.
+The database schema is migrated in place. Version 3 adds the stored DeepAI
+account fields (`upstream_key`, plan, credits balance and refresh time) to the
+existing users table without deleting users, sessions or gateway API keys.
+
+A v1 database is rebuilt once into the current users table. Old Google and
+Apple identities and sessions survive that rebuild, but the new DeepAI sign-in
+creates a separate account keyed by the DeepAI name. Export or rotate any keys
+you still need before upgrading; old dashboard keys are no longer shown.
 
 Sign-in accepts every eligible DeepAI account when no allowlist is configured,
 matching the original dashboard. Add `AUTH_ALLOWED_EMAILS` or
@@ -78,15 +84,17 @@ matching the original dashboard. Add `AUTH_ALLOWED_EMAILS` or
 
 ## Configuration
 
-Every setting is optional except `DEEPAI_API_KEYS`. Sign-in is open to every
-eligible DeepAI account unless an allowlist is configured.
+Every setting is optional. Sign-in is open to every eligible DeepAI account
+unless an allowlist is configured, and the first sign-in supplies the upstream
+key. Set `DEEPAI_API_KEYS` only when the deployment should also hold its own
+service-wide keys.
 See [`.env.example`](.env.example) for the complete list. The important ones:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PUBLIC_URL` | `http://127.0.0.1:8787` | Exact public origin. Cookies and links use it. |
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | Listener. Use `127.0.0.1` behind a reverse proxy. |
-| `DEEPAI_API_KEYS` | empty | Comma/space/newline separated upstream keys. |
+| `DEEPAI_API_KEYS` | empty | Optional comma/space/newline separated operator keys. Account keys from sign-in are used first per user. |
 | `DEEPAI_ORIGIN` | `https://api.deepai.org` | Compatible upstream. Leave default for DeepAI. |
 | `AUTH_ALLOWED_EMAILS` | empty | Exact DeepAI account names allowed to sign in. |
 | `AUTH_ALLOWED_DOMAINS` | empty | Domains allowed to sign in, without `@`. |
@@ -102,8 +110,10 @@ Access rules:
 1. With no allowlist, every eligible DeepAI account may sign in.
 2. With an allowlist set, the DeepAI account name must match
    `AUTH_ALLOWED_EMAILS`, or its domain must match `AUTH_ALLOWED_DOMAINS`.
-3. The exchange must return a usable DeepAI account and pass DeepAI's social
-   login check. Any other DeepAI error fails closed.
+3. The exchange must return a usable DeepAI account. DeepAI's
+   `social_login_required` refusal blocks the account; a temporary refusal from
+   the account probe does not, because the key may still work and the
+   dashboard shows the probe result.
 
 Changing the allowlist does not delete existing accounts, but every session
 and API call re-checks it immediately.
@@ -128,14 +138,32 @@ video from the original dashboard.
 
 Each callback is one-shot and expires after five minutes. The gateway keeps at
 most 64 pending flows in memory, at most eight per source address, and evicts
-the oldest when full. The exchanged DeepAI key is used once to verify the
-account and is never stored; the gateway keeps only the public account name
-and its own API keys.
+the oldest when full. The exchanged DeepAI key is stored in the local SQLite
+file so the gateway can call DeepAI for that account, exactly as the original
+dashboard did. It is never sent to the browser, logged or returned by the API.
+The database file and its WAL/SHM sidecars are created with mode `0600`; use
+full-disk encryption and a dedicated Unix user on a shared host. **Forget
+account** deletes the stored key, the account, its gateway keys and its
+sessions. Prefer `DEEPAI_API_KEYS` when no long-lived account key may touch
+disk, at the cost of a single shared upstream identity.
 
 The callback port is the gateway's listening port when it is between 1024 and
 65535. Privileged or out-of-range ports fall back to `8787`, so keep that port
 reachable when you bind to a privileged port. A direct callback over plain
 HTTP is only appropriate on a trusted local host; use TLS in production.
+
+## Security notes
+
+- Storing an upstream account key is deliberate: it restores the original
+  callback sign-in and lets each signed-in account use its own DeepAI quota.
+  Treat the SQLite file as a secret.
+- Sign-in is open by default so the original flow keeps working. On a public
+  host, set `AUTH_ALLOWED_EMAILS` or `AUTH_ALLOWED_DOMAINS`; otherwise anyone
+  with an eligible DeepAI account can obtain gateway keys.
+- Gateway API keys are stored only as SHA-256 digests and are shown once.
+- Dashboard sessions are HttpOnly, SameSite=Lax cookies and are separate from
+  the DeepAI key. Logging out or forgetting the account revokes them.
+- The gateway never accepts DeepAI passwords or OAuth client secrets.
 
 ## API usage
 
@@ -301,9 +329,9 @@ the file is created owner-only (`0600`).
   lowercasing ASCII only so Unicode lookalikes do not match. It is an access
   filter, not independent proof that the account owns the domain; prefer exact
   names for strict deployments.
-- If DeepAI cannot confirm that the account uses Google or Apple, or returns
-  any other error during that check, sign-in is refused instead of silently
-  bypassing the social-login rule.
+- Only DeepAI's explicit `social_login_required` refusal blocks sign-in. A
+  temporary failure while reading the allowance does not: the key is stored,
+  the dashboard shows the probe issue, and **Refresh balance** retries.
 - Request bodies are size-limited and must arrive within 15 seconds; compressed
   bodies are refused, and upstream reads, streams and tool-call buffers are
   bounded. Upload slots are separate from completion slots.
@@ -337,15 +365,17 @@ test/                    integration suite with a stub upstream
 
 ## Troubleshooting
 
-- **`not_configured` / 503**: `DEEPAI_API_KEYS` is empty.
-- **`catalog_unavailable` / 503**: the upstream refused the key, is
-  unreachable, or returned an empty catalogue. Check `LOG_LEVEL=debug`.
+- **`not_configured` / 503**: neither the signed-in account nor
+  `DEEPAI_API_KEYS` supplied an upstream key.
+- **`catalog_unavailable` / 503**: no account has signed in yet, the upstream
+  refused the stored key, is unreachable, or returned an empty catalogue.
+  Sign in once; after that the last good catalogue is cached in SQLite and is
+  served to signed-out visitors too. Check `LOG_LEVEL=debug`.
 - **Sign-in redirects with `?auth_error=...`**: `expired` means the
   callback was already used or older than five minutes; `invalid_callback`
   means the pasted address is incomplete; `exchange_failed` means DeepAI
   refused the code; `social_login_required` means the DeepAI account has no
-  Google or Apple login; `social_check_failed` means DeepAI could not confirm
-  that login; `not_allowed` means the allowlist rejected it.
+  Google or Apple login; `not_allowed` means the allowlist rejected it.
 - **401 from the API**: the key is wrong, expired, deleted, or its owner is no
   longer allowed by the current allowlist.
 - **429 `quota_exceeded`**: the key reached its request/token limit for its

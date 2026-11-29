@@ -73,6 +73,7 @@ export function publicModel(model, fetchedAt) {
 export class Catalog {
   constructor(options) {
     this.keys = options.keys;
+    this.fallbackKey = options.fallbackKey ?? (() => undefined);
     this.laneVersion = options.laneVersion;
     this.origin = options.origin ?? DEFAULT_ORIGIN;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -123,11 +124,12 @@ export class Catalog {
   }
 
   async refresh() {
-    if (this.keys.length === 0) {
+    const keys = this.candidateKeys();
+    if (keys.length === 0) {
       throw new CatalogUnavailable('No upstream DeepAI key is configured.', 'no_upstream_key');
     }
     let lastError = null;
-    for (const key of this.keys) {
+    for (const key of keys) {
       try {
         const models = await this.read(key);
         this.models = models;
@@ -146,6 +148,16 @@ export class Catalog {
     if (this.models !== null) return this.models;
     this.retryAt = Date.now() + 30_000;
     throw new CatalogUnavailable(`The model catalog is unavailable: ${reason}`, 'catalog_unavailable');
+  }
+
+  candidateKeys() {
+    const keys = [...this.keys];
+    try {
+      const fallback = this.fallbackKey();
+      if (typeof fallback === 'string' && fallback !== '' && !keys.includes(fallback)) keys.push(fallback);
+    } catch {
+    }
+    return keys.filter((key) => typeof key === 'string' && key !== '');
   }
 
   async read(apiKey) {
@@ -211,6 +223,23 @@ export class Catalog {
       this.start();
     }, delay);
     this.timer.unref?.();
+  }
+
+  async warm() {
+    this.retryAt = 0;
+    if (this.loading !== null) {
+      const fetchedAt = this.fetchedAt;
+      try {
+        await this.loading;
+      } catch {
+      }
+      if (this.fetchedAt > fetchedAt && this.models !== null) return this.models;
+    }
+    if (this.loading !== null) return this.loading;
+    this.loading = this.refresh().finally(() => {
+      this.loading = null;
+    });
+    return this.loading;
   }
 
   stop() {

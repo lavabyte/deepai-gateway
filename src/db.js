@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const statements = new WeakMap();
 
@@ -79,6 +79,8 @@ export function openDatabase(file) {
     createInitialSchema(db);
   } else if (current === 1) {
     migrateVersionOne(db);
+  } else if (current === 2) {
+    migrateVersionTwo(db);
   }
   if (!memory) restrict(file);
   return db;
@@ -122,6 +124,13 @@ function createSchema(db) {
       email          TEXT NOT NULL,
       created_at     INTEGER NOT NULL,
       last_seen_at   INTEGER NOT NULL,
+      upstream_key   TEXT,
+      is_pro         INTEGER NOT NULL DEFAULT 0,
+      balance        TEXT,
+      granted        TEXT,
+      refresh_at     TEXT,
+      checked_at     INTEGER,
+      metering       TEXT,
       UNIQUE (provider, subject)
     );
 
@@ -198,6 +207,13 @@ function migrateVersionOne(db) {
         email          TEXT NOT NULL,
         created_at     INTEGER NOT NULL,
         last_seen_at   INTEGER NOT NULL,
+        upstream_key   TEXT,
+        is_pro         INTEGER NOT NULL DEFAULT 0,
+        balance        TEXT,
+        granted        TEXT,
+        refresh_at     TEXT,
+        checked_at     INTEGER,
+        metering       TEXT,
         UNIQUE (provider, subject)
       );
 
@@ -223,6 +239,29 @@ function migrateVersionOne(db) {
     throw error;
   } finally {
     db.exec('PRAGMA foreign_keys = ON');
+  }
+}
+
+function migrateVersionTwo(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      ALTER TABLE users ADD COLUMN upstream_key TEXT;
+      ALTER TABLE users ADD COLUMN is_pro INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE users ADD COLUMN balance TEXT;
+      ALTER TABLE users ADD COLUMN granted TEXT;
+      ALTER TABLE users ADD COLUMN refresh_at TEXT;
+      ALTER TABLE users ADD COLUMN checked_at INTEGER;
+      ALTER TABLE users ADD COLUMN metering TEXT;
+    `);
+    writeSchemaVersion(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+    }
+    throw error;
   }
 }
 

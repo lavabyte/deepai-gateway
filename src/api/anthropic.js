@@ -78,6 +78,7 @@ export function registerAnthropicRoutes(router, context) {
         stop: input.stop,
         signal: aborter.signal,
         sessionId: newId('req_'),
+        apiKey: auth.user.upstream_key,
       });
       const first = await events.next();
       if (first.done || first.value.type !== 'open') throw new Error('The upstream stream did not open.');

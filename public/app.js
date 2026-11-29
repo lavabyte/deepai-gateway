@@ -371,11 +371,6 @@ function currencyNote() {
 }
 
 
-function signInPolicyKey() {
-  return state.session?.allowlist ? t('signin.allowlist') : t('signin.anyAccount');
-}
-
-
 function authErrorFromQuery() {
   const params = new URLSearchParams(location.search);
   const code = params.get('auth_error');
@@ -386,7 +381,6 @@ function authErrorFromQuery() {
     invalid_callback: 'auth.invalid',
     exchange_failed: 'auth.exchange',
     social_login_required: 'auth.social',
-    social_check_failed: 'auth.socialCheck',
     not_allowed: 'auth.not_allowed',
   };
   return keys[code] ?? 'auth.generic';
@@ -487,7 +481,16 @@ async function render() {
   if (renderId !== state.renderId) return;
   try {
     if (state.route === 'models') {
-      state.models = await api('/api/panel/models');
+      try {
+        state.models = await api('/api/panel/models');
+      } catch (error) {
+        if (error.code === 'catalog_not_ready' && state.session?.signedIn !== true) {
+          if (renderId !== state.renderId) return;
+          renderModelsWaiting();
+          return;
+        }
+        throw error;
+      }
       if (renderId !== state.renderId) return;
       renderModels();
     } else if (state.session?.signedIn !== true) {
@@ -516,7 +519,8 @@ async function render() {
 
 
 function renderSignIn() {
-  const callbackUrl = state.session?.callbackUrl ?? 'http://127.0.0.1:8787/callback';
+  const callbackUrl = state.session?.callbackUrl
+    ?? `http://127.0.0.1:${location.port || '8787'}/callback`;
   const errorKey = authErrorFromQuery();
   const input = h('input', {
     class: 'input input--url',
@@ -527,7 +531,7 @@ function renderSignIn() {
     placeholder: `${callbackUrl}?code=...&state=...`,
   });
   const submit = h('button', {
-    class: 'btn btn--primary btn--wide',
+    class: 'btn btn--primary',
     type: 'button',
     text: t('signin.loginToGateway'),
   });
@@ -553,7 +557,6 @@ function renderSignIn() {
         expired: 'auth.state',
         invalid_callback: 'auth.invalid',
         exchange_failed: 'auth.exchange',
-        social_check_failed: 'auth.socialCheck',
         rate_limited: 'auth.rate_limited',
       }[error.code];
       toast(key === undefined ? error.message : t(key), 'error');
@@ -567,34 +570,35 @@ function renderSignIn() {
     if (event.key === 'Enter') signIn();
   });
 
-  const card = h('div', { class: 'card signin-card' },
-    h('div', { class: 'eyebrow', text: 'DeepAI Gateway' }),
-    h('h1', { class: 'page__title mt-2', text: t('signin.title') }),
-    h('p', { class: 'page__sub', text: t('signin.subtitle') }),
+  const card = h('div', { class: 'card' },
+    h('div', { class: 'card__title', text: t('signin.notLoggedIn') }),
+    h('div', { class: 'card__sub mt-2', text: t('signin.lead') }),
     errorKey === null ? null : h('div', { class: 'note note--error mt-3', text: t(errorKey) }),
     h('div', { class: 'note note--info mt-3', text: t('signin.socialOnly') }),
     h('div', { class: 'note note--attention mt-3' },
       h('ol', { class: 'step__list' },
-        h('li', { text: t('signin.stepAuthenticate') }),
+        h('li', {}, t('signin.stepAuthenticate'), ' ', h('strong', { text: 'DeepAI' })),
         h('li', { text: t('signin.stepCopy') }),
         h('li', { text: t('signin.stepPaste') }),
       ),
+      h('p', { class: 'signin-tutorial', text: t('signin.tutorial') }),
+      h('video', {
+        class: 'signin-video',
+        controls: true,
+        preload: 'metadata',
+        src: '/assets/login-tutorial.mp4',
+        attrs: { playsinline: '', title: t('signin.tutorial'), 'aria-label': t('signin.tutorial') },
+      }),
     ),
-    h('p', { class: 'signin-tutorial', text: t('signin.tutorial') }),
-    h('video', {
-      class: 'signin-video',
-      controls: true,
-      preload: 'metadata',
-      src: '/assets/login-tutorial.mp4',
-      attrs: { playsinline: '', title: t('signin.tutorial'), 'aria-label': t('signin.tutorial') },
-    }),
-    h('a', {
-      class: 'btn btn--primary btn--wide mt-3',
-      href: '/login',
-      target: '_blank',
-      rel: 'noopener noreferrer',
-      text: t('signin.getUrl'),
-    }),
+    h('div', { class: 'row mt-3' },
+      h('a', {
+        class: 'btn btn--primary',
+        href: '/login',
+        target: '_blank',
+        rel: 'noopener noreferrer',
+        text: t('signin.getUrl'),
+      }),
+    ),
     h('div', { class: 'field mt-3' },
       h('label', { class: 'field__label', for: 'login-callback', text: t('signin.callbackLabel') }),
       input,
@@ -604,11 +608,17 @@ function renderSignIn() {
         h('code', { text: callbackUrl }),
       ),
     ),
-    h('div', { class: 'mt-3' }, submit),
-    h('div', { class: 'tiny muted mt-3', text: signInPolicyKey() }),
+    h('div', { class: 'row mt-3' }, submit),
   );
+
   clear(view);
-  view.append(h('div', { class: 'signin-wrap' }, card));
+  view.append(
+    h('div', { class: 'page__head' },
+      h('h1', { class: 'page__title', text: t('signin.title') }),
+      h('p', { class: 'page__sub', text: t('signin.subtitle') }),
+    ),
+    card,
+  );
 }
 
 
@@ -739,25 +749,134 @@ function renderOverview() {
 }
 
 function accountCard(data) {
+  const account = data.account;
+  const balance = Number(account.balance);
+  const granted = Number(account.granted);
+  const hasBalance = account.balance !== null && Number.isFinite(balance);
+  const used = hasBalance && Number.isFinite(granted)
+    ? Math.max(0, granted - balance)
+    : undefined;
+  const pct = Number.isFinite(used) && granted > 0
+    ? Math.min(100, Math.round((used / granted) * 100))
+    : undefined;
+  const low = hasBalance && granted > 0 && balance / granted <= 0.2;
+  const issue = accountIssueText(account.access_issue);
+  const quota = account.key_quota ?? data.keys;
+
+  const refresh = h('button', {
+    class: 'btn btn--secondary btn--sm',
+    type: 'button',
+    text: t('account.refresh'),
+    on: { click: () => refreshBalance(refresh) },
+  });
+  const forget = h('button', {
+    class: 'btn btn--danger btn--sm',
+    type: 'button',
+    text: t('account.forget'),
+    on: { click: () => forgetAccount() },
+  });
+
   return h('section', { class: 'card' },
     h('div', { class: 'card__head' },
       h('div', {},
         h('h2', { class: 'card__title', text: t('account.title') }),
-        h('div', { class: 'card__sub truncate', text: `${t('account.signedInAs')} · ${data.account.email}` }),
+        h('div', { class: 'card__sub truncate' },
+          `${t('account.signedInAs')}: `,
+          h('span', { class: 'mono', text: account.email }),
+        ),
+        account.isPro ? h('div', { class: 'card__sub', text: t('account.pro') }) : null,
       ),
-      h('span', { class: 'badge badge--green' }, h('span', { class: 'dot' }), t('account.active')),
+      h('span', { class: `badge ${low ? 'badge--amber' : 'badge--green'}` },
+        h('span', { class: 'dot' }),
+        low ? t('account.lowBalance') : t('account.active'),
+      ),
     ),
-    h('div', { class: 'stack mt-2' },
-      accountRow(t('account.provider'), data.account.provider === 'deepai' ? 'DeepAI' : data.account.provider),
-      accountRow(t('account.memberSince'), formatDateOnly(data.account.created_at)),
-      accountRow(t('account.lastSeen'), formatDateTime(data.account.last_seen_at)),
-      accountRow(t('account.keys'), t('account.keysValue', { count: data.keys.count, max: data.keys.max })),
-      accountRow(t('account.upstream'), data.server.upstream_configured ? t('account.upstreamReady') : t('account.upstreamMissing')),
+    hasBalance
+      ? h('div', { class: 'mt-3' },
+          h('div', { class: 'row row--between tiny muted' },
+            h('span', { text: t('account.credits') }),
+            h('span', { class: 'mono', text: `${account.balance} / ${account.granted ?? '—'}` }),
+          ),
+          pct === undefined ? null : h('div', { class: 'bar mt-2' },
+            h('div', {
+              class: `bar__fill ${low ? 'bar__fill--warn' : ''}`,
+              style: `width:${pct}%`,
+            }),
+          ),
+          h('div', { class: 'tiny muted mt-2' },
+            t('account.resets', {
+              when: account.refreshAt ? formatDateTime(Date.parse(account.refreshAt)) : '—',
+            }),
+          ),
+        )
+      : h('div', { class: 'note mt-3' },
+          issue ?? t('account.balanceUnknown'),
+        ),
+    issue !== null && hasBalance ? h('div', { class: 'note note--warning mt-3', text: issue }) : null,
+    h('div', { class: 'row mt-3 row--wrap' },
+      refresh,
+      forget,
+      h('span', { class: 'spacer' }),
+      h('span', { class: 'tiny muted' },
+        t('account.keysUsed', { used: quota.count ?? quota.used ?? 0, max: quota.max }),
+      ),
+    ),
+    h('div', { class: 'tiny muted mt-2' },
+      t('account.sessionNote', {
+        when: account.session_expires_at
+          ? formatDateTime(account.session_expires_at)
+          : t('common.never'),
+      }),
+    ),
+    h('div', { class: 'stack mt-3' },
+      accountRow(t('account.memberSince'), formatDateOnly(account.created_at)),
+      accountRow(t('account.lastSeen'), formatDateTime(account.last_seen_at)),
       accountRow(t('account.baseUrl'), data.server.base_url),
       accountRow(t('account.versionLabel'), t('account.version', { version: data.server.version })),
     ),
-    h('div', { class: 'tiny muted mt-3', text: t('account.retention', { days: data.limits.usage_retention_days }) }),
+    h('div', { class: 'tiny muted mt-3' }, t('account.retention', { days: data.limits.usage_retention_days })),
   );
+}
+
+function accountIssueText(issue) {
+  if (typeof issue !== 'string' || issue === '') return null;
+  const key = `account.refreshError.${issue}`;
+  const text = t(key);
+  return text === key ? null : text;
+}
+
+async function refreshBalance(button) {
+  button.disabled = true;
+  const label = button.textContent;
+  button.textContent = t('account.refreshing');
+  try {
+    const result = await api('/api/panel/account/refresh', { method: 'POST' });
+    toast(t('account.balanceToast', { amount: result.allowance?.balance ?? '—' }));
+    await loadSession();
+    await render();
+  } catch (error) {
+    toast(accountIssueText(error.code) ?? error.message, 'error');
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function forgetAccount() {
+  confirmAction({
+    title: t('account.removeTitle'),
+    body: [t('account.removeLine1'), t('account.removeLine2'), t('account.removeLine3')].join(' '),
+    label: t('account.removeConfirm'),
+    danger: true,
+    action: async () => {
+      await api('/api/panel/account/forget', { method: 'POST' });
+      state.session = signedOutSession();
+      state.summary = null;
+      state.keys = null;
+      renderAccountBadge();
+      toast(t('account.removed'));
+      await render();
+    },
+  });
 }
 
 function accountRow(label, value) {
@@ -768,6 +887,22 @@ function accountRow(label, value) {
 }
 
 
+function renderModelsWaiting() {
+  clear(view);
+  view.append(
+    h('div', { class: 'page__head' },
+      h('h1', { class: 'page__title', text: t('models.title') }),
+      h('p', { class: 'page__sub', text: t('models.subtitle') }),
+    ),
+    h('div', { class: 'card empty' },
+      h('div', { class: 'empty__title', text: t('models.needsSignInTitle') }),
+      h('div', { text: t('models.needsSignInBody') }),
+      h('div', { class: 'row mt-3' },
+        h('a', { class: 'btn btn--primary', href: '/#/', text: t('signin.title') }),
+      ),
+    ),
+  );
+}
 function renderModels() {
   const data = state.models;
   const head = h('div', { class: 'page__head row row--between row--wrap' },
@@ -803,54 +938,105 @@ function renderModels() {
 
 function renderKeys() {
   const data = state.keys;
-  const head = h('div', { class: 'page__head row row--between row--wrap' },
-    h('div', {},
-      h('h1', { class: 'page__title', text: t('keys.title') }),
-      h('p', { class: 'page__sub', text: t('keys.subtitle') }),
-    ),
+  const atLimit = data.keys.length >= data.max;
+  const head = h('div', { class: 'page__head' },
+    h('h1', { class: 'page__title', text: t('keys.title') }),
+    h('p', { class: 'page__sub', text: t('keys.subtitle') }),
+  );
+  const toolbar = h('div', { class: 'row row--between row--wrap mt-3' },
+    h('span', { class: 'eyebrow', text: t('account.keysUsed', { used: data.keys.length, max: data.max }) }),
     h('button', {
       class: 'btn btn--primary',
       type: 'button',
       text: t('keys.create'),
-      disabled: data.keys.length >= data.max,
+      disabled: atLimit,
       on: { click: () => openKeyModal(null) },
     }),
   );
+  const limitNote = atLimit
+    ? h('div', { class: 'note note--warning mt-3', text: t('keys.limitReached', { max: data.max }) })
+    : null;
   const list = data.keys.length === 0
-    ? h('div', { class: 'card empty' }, h('div', { class: 'empty__title', text: t('keys.emptyTitle') }), h('div', { text: t('keys.emptyBody') }))
-    : h('div', { class: 'card card--flush' }, h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    ? h('div', { class: 'card empty mt-3' },
+        h('div', { class: 'empty__title', text: t('keys.emptyTitle') }),
+        h('div', { text: t('keys.emptyBody') }),
+      )
+    : h('div', { class: 'card card--flush mt-3' }, h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
         h('thead', {}, h('tr', {},
           h('th', { text: t('keys.tableName') }),
-          h('th', { text: t('keys.tablePrefix') }),
-          h('th', { text: t('keys.tableUsage') }),
           h('th', { text: t('keys.tableStatus') }),
+          h('th', { text: t('keys.expiry') }),
+          h('th', { text: t('keys.tableUsage') }),
           h('th', { text: t('keys.tableLastUsed') }),
           h('th', { class: 'num', text: t('keys.tableActions') }),
         )),
         h('tbody', {}, ...data.keys.map((key) => keyRow(key, data))),
       )));
   clear(view);
-  view.append(head, list, docsSection(data));
+  view.append(...[head, toolbar, limitNote, list, docsSection(data)].filter(Boolean));
 }
 
 function keyRow(key, data) {
   const expired = key.status !== 'active';
-  const usage = h('div', { class: 'stack' },
-    h('div', { class: 'tiny', text: t('keys.usageRequests', { count: formatNumber(key.usage.requests) }) }),
-    h('div', { class: 'tiny muted', text: t('keys.usageTokens', { count: formatCompactNumber(key.usage.tokens) }) }),
-    key.usage.window === 'unlimited' ? null : h('div', { class: 'tiny muted', text: t(`keys.window.${key.usage.window}`) }),
-  );
+  const modelNames = key.models_restricted
+    ? key.allowed_models.map((id) => data.models.find((model) => model.id === id)?.name ?? id)
+    : [];
+  const modelLabel = !key.models_restricted
+    ? t('common.all')
+    : modelNames.length === 0
+      ? t('keys.noModels')
+      : modelNames.slice(0, 2).join(', ') + (modelNames.length > 2 ? ` +${modelNames.length - 2}` : '');
   return h('tr', {},
-    h('td', {}, h('div', { text: key.name }), h('div', { class: 'tiny muted', text: key.models_restricted ? t('keys.modelsRestricted', { count: key.allowed_models.length }) : t('common.all') })),
-    h('td', {}, h('span', { class: 'mono tiny', text: `${key.prefix}…` })),
-    h('td', {}, usage),
-    h('td', {}, h('span', { class: `badge ${expired ? 'badge--red' : 'badge--green'}`, text: expired ? t('common.expired') : t('common.active') })),
+    h('td', {},
+      h('div', { class: 'model-row__name', text: key.name }),
+      h('div', { class: 'tiny mono muted', text: `${key.prefix}…` }),
+      h('div', { class: 'tiny muted mt-2', title: modelNames.join(', '), text: modelLabel }),
+    ),
+    h('td', {}, h('span', { class: `badge ${expired ? 'badge--red' : 'badge--green'}` },
+      h('span', { class: 'dot' }),
+      expired ? t('common.expired') : t('common.active'),
+    )),
+    h('td', { class: 'tiny muted', text: key.expires_at ? formatDateTime(key.expires_at) : t('keys.expiryNever') }),
+    h('td', { style: 'min-width:180px' }, keyLimitCell(key)),
     h('td', { class: 'tiny muted', text: key.last_used_at ? formatRelativeTime(key.last_used_at) : '—' }),
     h('td', { class: 'num' }, h('div', { class: 'row row--right row--wrap' },
       h('button', { class: 'btn btn--ghost btn--sm', type: 'button', text: t('common.rotate'), on: { click: () => confirmRotate(key) } }),
       h('button', { class: 'btn btn--danger-ghost btn--sm', type: 'button', text: t('common.delete'), on: { click: () => confirmDelete(key) } }),
     )),
   );
+}
+
+function keyLimitCell(key) {
+  const parts = [];
+  if (key.limit_tokens !== null) {
+    const pct = key.usage.token_pct;
+    parts.push(h('div', {},
+      h('div', { class: 'tiny mono', text: `${formatNumber(key.usage.tokens)} / ${formatNumber(key.limit_tokens)} tokens` }),
+      h('div', { class: 'bar mt-2' },
+        h('div', {
+          class: `bar__fill ${pct >= 100 ? 'bar__fill--over' : pct >= 80 ? 'bar__fill--warn' : ''}`,
+          style: `width:${pct}%`,
+        }),
+      ),
+    ));
+  }
+  if (key.limit_requests !== null) {
+    const pct = key.usage.request_pct;
+    parts.push(h('div', {},
+      h('div', { class: 'tiny mono', text: `${formatNumber(key.usage.requests)} / ${formatNumber(key.limit_requests)} requests` }),
+      h('div', { class: 'bar mt-2' },
+        h('div', {
+          class: `bar__fill ${pct >= 100 ? 'bar__fill--over' : pct >= 80 ? 'bar__fill--warn' : ''}`,
+          style: `width:${pct}%`,
+        }),
+      ),
+    ));
+  }
+  if (parts.length === 0) return h('span', { class: 'tiny muted', text: t('common.unlimited') });
+  const windowLabel = key.limit_window === 'total'
+    ? t('keys.window.total')
+    : t(`keys.window.${key.limit_window}`);
+  return h('div', {}, ...parts, h('div', { class: 'tiny muted mt-2', text: windowLabel }));
 }
 
 function docsSection(data) {
