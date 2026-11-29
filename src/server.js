@@ -233,7 +233,7 @@ const boot = describeConfig(config);
 logger.info(`DeepAI Gateway ${config.version}`);
 logger.info(`listening on ${boot.listen}, public URL ${boot.publicUrl}`);
 logger.info(`database ${boot.database}`);
-const signInPolicy = boot.allowlist ? 'allowlist' : boot.openSignups ? 'open' : 'closed';
+const signInPolicy = boot.allowlist ? 'allowlist' : 'open';
 logger.info(`upstream keys ${boot.upstreamKeys}, dashboard sign-in DeepAI callback, policy ${signInPolicy}`);
 
 server.listen(config.port, config.host, () => {

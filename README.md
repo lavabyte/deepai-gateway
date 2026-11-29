@@ -6,8 +6,9 @@ discovery and API-key management.
 
 The rewrite targets production use on a 1 GB RAM / small-disk VPS. It has one
 runtime dependency (`undici`), no build step, no external database, and no
-client SDK. The dashboard keeps the existing visual design and ships in English
-and Polish.
+client SDK. The dashboard keeps the existing visual design and ships in
+English, Polish, German, Spanish and Hindi, with a language and currency
+picker.
 
 ## What it does
 
@@ -22,11 +23,16 @@ and Polish.
   authentication, so the gateway stores no passwords and needs no OAuth client.
 - Per-user dashboard: request/token/latency statistics, model catalogue and
   API keys with expiry, request/token quotas and model restrictions.
+- Five dashboard languages and a display-currency picker. Conversion uses the
+  daily Frankfurter/ECB rates in the browser; figures stay in USD when no rate
+  is available.
 - Keys are shown once. Only a SHA-256 digest is stored.
 - SQLite in WAL mode with prepared statements and bounded memory use.
 
-Not included on purpose: billing, credits, conversations, embeddings, audio,
-batches, an admin console, or a client SDK.
+Not included on purpose: billing, credit purchases, conversations, embeddings,
+audio, batches, an admin console, or a client SDK. The dashboard shows an
+optional reference estimate from bundled public model prices; it is not a
+DeepAI invoice.
 
 ## Requirements
 
@@ -45,9 +51,8 @@ Redis, Postgres, Docker requirement or reverse-proxy dependency.
 git clone https://github.com/lavabyte/deepai-gateway.git deepai-gateway
 cd deepai-gateway
 cp .env.example .env
-# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL, then allow sign-in:
-#   AUTH_ALLOWED_EMAILS=you@example.com   (recommended)
-#   AUTH_OPEN_SIGNUPS=1                   (accept every eligible account)
+# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL
+# optional: AUTH_ALLOWED_EMAILS=you@example.com   (restrict sign-in)
 npm install --omit=dev
 npm start
 ```
@@ -67,14 +72,14 @@ separate account keyed by the DeepAI name. Export or rotate any keys you still
 need before upgrading; old keys remain stored but are no longer shown in the
 dashboard, and their access follows the policy below.
 
-Sign-ups are closed by default. If the old deployment intentionally accepted
-every account, set `AUTH_OPEN_SIGNUPS=1`; otherwise existing accounts and
-their keys are denied until you add them to an allowlist.
+Sign-in accepts every eligible DeepAI account when no allowlist is configured,
+matching the original dashboard. Add `AUTH_ALLOWED_EMAILS` or
+`AUTH_ALLOWED_DOMAINS` to restrict it.
 
 ## Configuration
 
-Every setting is optional except `DEEPAI_API_KEYS`, but dashboard sign-in
-stays closed until you set `AUTH_OPEN_SIGNUPS=1` or configure an allowlist.
+Every setting is optional except `DEEPAI_API_KEYS`. Sign-in is open to every
+eligible DeepAI account unless an allowlist is configured.
 See [`.env.example`](.env.example) for the complete list. The important ones:
 
 | Variable | Default | Purpose |
@@ -83,9 +88,9 @@ See [`.env.example`](.env.example) for the complete list. The important ones:
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | Listener. Use `127.0.0.1` behind a reverse proxy. |
 | `DEEPAI_API_KEYS` | empty | Comma/space/newline separated upstream keys. |
 | `DEEPAI_ORIGIN` | `https://api.deepai.org` | Compatible upstream. Leave default for DeepAI. |
-| `AUTH_OPEN_SIGNUPS` | `0` | Set to `1` to accept every eligible DeepAI account. |
 | `AUTH_ALLOWED_EMAILS` | empty | Exact DeepAI account names allowed to sign in. |
 | `AUTH_ALLOWED_DOMAINS` | empty | Domains allowed to sign in, without `@`. |
+| `TRUST_PROXY` | `0` | Trust proxy headers for the client address and forwarded host. |
 | `MAX_KEYS` | `5` | Keys per user. Expired keys still count until deleted. |
 | `RATE_LIMIT_PER_MIN` | `0` | Optional per-key request limiter; `0` disables it. |
 | `MAX_CONCURRENT` | `16` | Upstream completion concurrency per process. |
@@ -94,8 +99,7 @@ See [`.env.example`](.env.example) for the complete list. The important ones:
 
 Access rules:
 
-1. Sign-in is closed by default. Set `AUTH_OPEN_SIGNUPS=1` to accept every
-   eligible DeepAI account, or configure at least one allowlist.
+1. With no allowlist, every eligible DeepAI account may sign in.
 2. With an allowlist set, the DeepAI account name must match
    `AUTH_ALLOWED_EMAILS`, or its domain must match `AUTH_ALLOWED_DOMAINS`.
 3. The exchange must return a usable DeepAI account and pass DeepAI's social
@@ -108,7 +112,8 @@ and API call re-checks it immediately.
 
 The dashboard uses the same loopback callback flow as the DeepAI desktop app.
 There are no OAuth client IDs or secrets to configure, because DeepAI itself
-offers Google and Apple sign-in.
+offers Google and Apple sign-in. The sign-in card includes the short tutorial
+video from the original dashboard.
 
 1. Open the dashboard and click **Open DeepAI sign-in**. A new tab goes to
    DeepAI.
@@ -193,6 +198,12 @@ HOST=127.0.0.1
 PUBLIC_URL=https://gateway.example.com
 TRUST_PROXY=1
 ```
+
+Set `PUBLIC_URL` to the exact browser origin, including `https://`. With a
+Cloudflare Tunnel or another proxy, a mismatched `PUBLIC_URL` is the usual
+cause of a `Cross-origin request refused` error. The gateway also accepts an
+`Origin` whose host matches the request host when `PUBLIC_URL` is still a
+loopback address, and accepts `X-Forwarded-Host` when `TRUST_PROXY=1`.
 
 Only enable `TRUST_PROXY` when the proxy overwrites `X-Forwarded-For`;
 otherwise clients can forge their address for the login limiter. `COOKIE_SECURE`

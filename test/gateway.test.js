@@ -92,8 +92,11 @@ describe('gateway integration', () => {
     const locale = await fetch(`${baseUrl}/locales/en.json`);
     assert.equal(locale.status, 200);
     assert.equal(locale.headers.get('cache-control'), 'no-cache');
-    const missing = await fetch(`${baseUrl}/locales/de.json`);
-    assert.equal(missing.status, 404);
+    const german = await fetch(`${baseUrl}/locales/de.json`);
+    assert.equal(german.status, 200);
+    const video = await fetch(`${baseUrl}/assets/login-tutorial.mp4`, { method: 'HEAD' });
+    assert.equal(video.status, 200);
+    assert.equal(video.headers.get('content-type'), 'video/mp4');
   });
 
   test('panel requires a session', async () => {
@@ -208,6 +211,7 @@ describe('gateway integration', () => {
     assert.equal(summary.status, 200);
     assert.equal(summary.body.account.email, 'test@example.com');
     assert.equal(summary.body.keys.count, 0);
+    assert.equal(typeof summary.body.totals.estimated_usd, 'number');
     assert.ok(summary.body.catalog.models >= 2);
     const keys = await panel('/api/panel/keys');
     assert.equal(keys.status, 200);

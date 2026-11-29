@@ -221,7 +221,6 @@ export function registerAuthRoutes(router, context) {
       expiresAt: session?.expiresAt ?? null,
       callbackUrl: loopbackCallbackUrl(advertisedCallbackPort(Number(req.socket?.localPort) || config.port)),
       allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
-      openSignups: config.auth.openSignups,
       upstreamConfigured: config.upstream.keys.length > 0,
       baseUrl: config.publicUrl,
       version: config.version,

@@ -1,8 +1,27 @@
 const LOCALES = [
   { code: 'en', label: 'EN', name: 'English' },
   { code: 'pl', label: 'PL', name: 'Polski' },
+  { code: 'de', label: 'DE', name: 'Deutsch' },
+  { code: 'es', label: 'ES', name: 'Español' },
+  { code: 'hi', label: 'HI', name: 'हिन्दी' },
 ];
 const LOCALE_KEY = 'deepai-gateway-locale';
+const CURRENCIES = [
+  { code: 'USD', sign: '$' },
+  { code: 'EUR', sign: '€' },
+  { code: 'GBP', sign: '£' },
+  { code: 'PLN', sign: 'zł', after: true },
+  { code: 'INR', sign: '₹' },
+  { code: 'JPY', sign: '¥' },
+  { code: 'CHF', sign: 'Fr' },
+  { code: 'SEK', sign: 'kr', after: true },
+  { code: 'CZK', sign: 'Kč', after: true },
+  { code: 'CAD', sign: 'C$' },
+  { code: 'AUD', sign: 'A$' },
+  { code: 'BRL', sign: 'R$' },
+];
+const CURRENCY_KEY = 'deepai-gateway-currency';
+const RATES_KEY = 'deepai-gateway-rates';
 const RANGES = ['1d', '7d', '30d', '90d'];
 
 const state = {
@@ -16,6 +35,8 @@ const state = {
   range: '7d',
   route: 'home',
   renderId: 0,
+  currency: 'USD',
+  rates: null,
 };
 
 const view = document.getElementById('view');
@@ -29,6 +50,9 @@ const accountBadgeText = document.getElementById('account-badge-text');
 const localeButton = document.getElementById('locale-button');
 const localeMenu = document.getElementById('locale-menu');
 const localeFlag = document.getElementById('locale-flag');
+const currencyButton = document.getElementById('currency-button');
+const currencyMenu = document.getElementById('currency-menu');
+const currencySign = document.getElementById('currency-sign');
 
 
 function h(tag, props = {}, ...children) {
@@ -78,6 +102,42 @@ function formatCompactNumber(value) {
   const numericValue = Number(value) || 0;
   if (Math.abs(numericValue) < 10_000) return formatNumber(numericValue);
   return new Intl.NumberFormat(state.locale, { notation: 'compact', maximumFractionDigits: 1 }).format(numericValue);
+}
+
+function formatUsd(value) {
+  const amount = Number(value) || 0;
+  const digits = amount !== 0 && amount < 0.01 ? 4 : amount !== 0 && amount < 1 ? 3 : 2;
+  return `$${new Intl.NumberFormat(state.locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount)}`;
+}
+
+function currencyEntry(code) {
+  return CURRENCIES.find((entry) => entry.code === code) ?? CURRENCIES[0];
+}
+
+function rateFor(code) {
+  if (code === 'USD') return 1;
+  const rate = state.rates?.rates?.[code];
+  return typeof rate === 'number' && rate > 0 ? rate : undefined;
+}
+
+function money(value) {
+  if (state.currency === 'USD') return formatUsd(value);
+  const rate = rateFor(state.currency);
+  if (rate === undefined) return formatUsd(value);
+  const entry = currencyEntry(state.currency);
+  const amount = (Number(value) || 0) * rate;
+  const digits = amount !== 0 && amount < 0.01 ? 4 : amount !== 0 && amount < 1 ? 3 : 2;
+  const number = new Intl.NumberFormat(state.locale, { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(amount);
+  if (entry.after === true) return `${number} ${entry.sign}`;
+  return /[A-Za-z]/.test(entry.sign) ? `${entry.sign} ${number}` : `${entry.sign}${number}`;
+}
+
+function currencyLabel(code) {
+  try {
+    return new Intl.DisplayNames([state.locale], { type: 'currency' }).of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 function formatPercent(value) {
@@ -150,7 +210,8 @@ function initialLocale() {
   let stored = null;
   try { stored = localStorage.getItem(LOCALE_KEY); } catch { stored = null; }
   if (LOCALES.some((entry) => entry.code === stored)) return stored;
-  return navigator.language?.toLowerCase().startsWith('pl') ? 'pl' : 'en';
+  const preferred = navigator.language?.toLowerCase().slice(0, 2);
+  return LOCALES.some((entry) => entry.code === preferred) ? preferred : 'en';
 }
 
 async function loadLocale(code, remember = true) {
@@ -173,6 +234,7 @@ async function loadLocale(code, remember = true) {
   }
   applyStaticText();
   renderLocaleButton();
+  renderCurrencyButton();
 }
 
 function localeEntry(code) {
@@ -215,6 +277,7 @@ function renderLocaleButton() {
 }
 
 function toggleLocaleMenu() {
+  closeCurrencyMenu();
   localeMenu.hidden = !localeMenu.hidden;
   localeButton.setAttribute('aria-expanded', localeMenu.hidden ? 'false' : 'true');
 }
@@ -224,10 +287,88 @@ function closeLocaleMenu() {
   localeButton.setAttribute('aria-expanded', 'false');
 }
 
+function loadStoredCurrency() {
+  try {
+    state.currency = currencyEntry(localStorage.getItem(CURRENCY_KEY) ?? 'USD').code;
+    const stored = JSON.parse(localStorage.getItem(RATES_KEY) ?? 'null');
+    const today = new Date().toISOString().slice(0, 10);
+    if (stored?.date === today && typeof stored.rates === 'object') state.rates = stored;
+  } catch {
+    state.currency = 'USD';
+    state.rates = null;
+  }
+}
+
+async function loadRates() {
+  if (state.currency === 'USD' || rateFor(state.currency) !== undefined) return true;
+  try {
+    const response = await fetch('https://api.frankfurter.dev/v1/latest?base=USD', {
+      headers: { accept: 'application/json' },
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const payload = await response.json();
+    if (payload === null || typeof payload !== 'object' || typeof payload.rates !== 'object') {
+      throw new Error('unexpected answer');
+    }
+    state.rates = { date: payload.date, rates: payload.rates };
+    try {
+      localStorage.setItem(RATES_KEY, JSON.stringify(state.rates));
+    } catch {}
+    return rateFor(state.currency) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function renderCurrencyButton() {
+  const entry = currencyEntry(state.currency);
+  currencySign.textContent = entry.sign;
+  currencyButton.title = t('common.currency');
+  currencyButton.setAttribute('aria-label', t('common.currency'));
+  currencyButton.setAttribute('aria-expanded', currencyMenu.hidden ? 'false' : 'true');
+  clear(currencyMenu);
+  for (const option of CURRENCIES) {
+    currencyMenu.append(h('button', {
+      class: `picker__option${option.code === state.currency ? ' is-active' : ''}`,
+      role: 'option',
+      type: 'button',
+      text: option.sign,
+      title: `${option.code} ${currencyLabel(option.code)}`,
+      attrs: { 'aria-label': `${option.code} ${currencyLabel(option.code)}` },
+      on: {
+        click: async () => {
+          closeCurrencyMenu();
+          state.currency = option.code;
+          try { localStorage.setItem(CURRENCY_KEY, option.code); } catch {}
+          renderCurrencyButton();
+          await loadRates();
+          await render();
+        },
+      },
+    }));
+  }
+}
+
+function toggleCurrencyMenu() {
+  closeLocaleMenu();
+  currencyMenu.hidden = !currencyMenu.hidden;
+  currencyButton.setAttribute('aria-expanded', currencyMenu.hidden ? 'false' : 'true');
+}
+
+function closeCurrencyMenu() {
+  currencyMenu.hidden = true;
+  currencyButton.setAttribute('aria-expanded', 'false');
+}
+
+function currencyNote() {
+  if (state.currency === 'USD') return null;
+  if (rateFor(state.currency) === undefined) return h('div', { class: 'tiny muted mt-2', text: t('currency.unavailable') });
+  return h('div', { class: 'tiny muted mt-2', text: t('currency.rateNote', { code: state.currency, when: state.rates?.date ?? '' }) });
+}
+
 
 function signInPolicyKey() {
-  if (state.session?.allowlist) return t('signin.allowlist');
-  return state.session?.openSignups ? t('signin.anyAccount') : t('signin.closed');
+  return state.session?.allowlist ? t('signin.allowlist') : t('signin.anyAccount');
 }
 
 
@@ -251,7 +392,6 @@ function signedOutSession() {
   return {
     signedIn: false,
     allowlist: state.session?.allowlist === true,
-    openSignups: state.session?.openSignups === true,
   };
 }
 
@@ -438,6 +578,14 @@ function renderSignIn() {
         h('li', { text: t('signin.stepPaste') }),
       ),
     ),
+    h('p', { class: 'signin-tutorial', text: t('signin.tutorial') }),
+    h('video', {
+      class: 'signin-video',
+      controls: true,
+      preload: 'metadata',
+      src: '/assets/login-tutorial.mp4',
+      attrs: { playsinline: '', title: t('signin.tutorial'), 'aria-label': t('signin.tutorial') },
+    }),
     h('a', {
       class: 'btn btn--primary btn--wide mt-3',
       href: '/login',
@@ -525,11 +673,12 @@ function renderOverview() {
     rangeBar(),
   );
 
-  const metrics = h('div', { class: 'grid grid--4' },
+  const metrics = h('div', { class: 'grid grid--metrics' },
     metricCard(t('overview.requests'), formatNumber(totals.requests), t('overview.requestsFoot', { ok: formatNumber(totals.ok), failed: formatNumber(totals.failed) })),
     metricCard(t('overview.success'), formatPercent(totals.success_rate), t('overview.successFoot')),
     metricCard(t('overview.tokens'), formatCompactNumber(totals.total_tokens), t('overview.tokensFoot', { input: formatCompactNumber(totals.input_tokens), output: formatCompactNumber(totals.output_tokens) })),
     metricCard(t('overview.latency'), formatDuration(totals.avg_duration_ms), t('overview.latencyFoot', { first: formatDuration(totals.avg_first_token_ms) })),
+    metricCard(t('overview.estimatedValue'), money(totals.estimated_usd), t('overview.estimatedValueFoot')),
   );
 
   const chart = section(t('overview.chartTitle'), t('overview.chartSub'), h('div', { class: 'mt-3' }, sparkline(data.series)));
@@ -585,7 +734,7 @@ function renderOverview() {
   );
 
   clear(view);
-  view.append(head, metrics, chart, h('div', { class: 'grid grid--main mt-3' },
+  view.append(head, metrics, currencyNote(), chart, h('div', { class: 'grid grid--main mt-3' },
     h('div', { class: 'stack' },
       section(t('overview.modelsTitle'), t('overview.modelsSub'), h('div', { class: 'mt-2' }, modelRows)),
       section(t('overview.recentTitle'), t('overview.recentSub'), h('div', { class: 'mt-2' }, recentRows)),
@@ -990,8 +1139,15 @@ localeButton.addEventListener('click', (event) => {
   event.stopPropagation();
   toggleLocaleMenu();
 });
+currencyButton.addEventListener('click', (event) => {
+  event.stopPropagation();
+  toggleCurrencyMenu();
+});
 document.addEventListener('click', (event) => {
-  if (!localeMenu.hidden && !event.target.closest('.picker')) closeLocaleMenu();
+  if (!event.target.closest('.picker')) {
+    closeLocaleMenu();
+    closeCurrencyMenu();
+  }
 });
 window.addEventListener('hashchange', () => {
   closeModal();
@@ -999,6 +1155,7 @@ window.addEventListener('hashchange', () => {
 });
 
 async function boot() {
+  loadStoredCurrency();
   state.fallback = await fetch('/locales/en.json', { credentials: 'same-origin' }).then((response) => response.json()).catch(() => ({}));
   await loadLocale(initialLocale(), false);
   try {
@@ -1016,6 +1173,7 @@ async function boot() {
     history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
   }
   await render();
+  if (state.currency !== 'USD') loadRates().then((available) => { if (available) render(); });
 }
 
 boot();

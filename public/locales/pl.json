@@ -37,7 +37,6 @@
   "signin.pasteTheAddress": "Najpierw wklej adres callback.",
   "signin.allowlist": "Dostęp mają tylko zatwierdzone konta.",
   "signin.anyAccount": "Nie ustawiono listy dozwolonych kont.",
-  "signin.closed": "Logowanie jest zamknięte, dopóki nie ustawisz listy kont lub AUTH_OPEN_SIGNUPS=1.",
   "signin.signedIn": "Zalogowano.",
   "auth.rate_limited": "Zbyt wiele prób logowania. Odczekaj kilka minut i spróbuj ponownie.",
   "auth.state": "Link logowania wygasł lub został już użyty. Zacznij od nowa.",
@@ -161,5 +160,11 @@
   "toast.signedOut": "Wylogowano.",
   "common.signedOut": "Nie zalogowano",
   "common.yes": "Tak",
-  "common.no": "Nie"
+  "common.no": "Nie",
+  "common.currency": "Waluta",
+  "signin.tutorial": "Obejrzyj logowanie",
+  "overview.estimatedValue": "Szacowana wartość",
+  "overview.estimatedValueFoot": "Ceny referencyjne, nie opłata DeepAI.",
+  "currency.unavailable": "Brak kursu wymiany; kwoty pozostają w USD.",
+  "currency.rateNote": "Kurs z {when}, waluta {code}."
 }

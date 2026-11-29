@@ -382,6 +382,7 @@ kbd {
 
 .grid { display: grid; gap: 14px; }
 .grid--4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.grid--metrics { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .grid--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .grid--main { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); align-items: start; }
 .stack { display: flex; flex-direction: column; gap: 14px; }
@@ -454,6 +455,7 @@ kbd {
 @media (max-width: 1080px) {
   .grid--main { grid-template-columns: minmax(0, 1fr); }
   .grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid--metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
   .topbar__inner { padding: 0 16px; gap: 0; height: auto; flex-wrap: wrap; row-gap: 4px; }
@@ -466,7 +468,7 @@ kbd {
   #account-badge { max-width: 150px; overflow: hidden; }
   #account-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .page { padding: 20px 16px 64px; }
-  .grid--4, .grid--3 { grid-template-columns: minmax(0, 1fr); }
+  .grid--4, .grid--3, .grid--metrics { grid-template-columns: minmax(0, 1fr); }
   .table th, .table td { padding-left: 14px; padding-right: 14px; }
   .table-wrap .table { min-width: 460px; }
   .hide-sm { display: none; }
@@ -475,6 +477,13 @@ kbd {
 .grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .signin-wrap { display: grid; place-items: center; min-height: calc(100vh - 220px); padding: 24px 0; }
 .signin-card { width: min(420px, 100%); }
+.signin-tutorial { margin-top: 14px; font-weight: 600; }
+.signin-video {
+  margin-top: 8px; width: 100%; height: auto; display: block;
+  aspect-ratio: 2520 / 1080;
+  border-radius: var(--radius);
+  background: #000;
+}
 .btn--wide { width: 100%; justify-content: center; }
 
 @media (max-width: 720px) {

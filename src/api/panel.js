@@ -6,6 +6,7 @@ import { integerInRange, isPlainObject } from '../util.js';
 import { publicModel } from '../upstream/catalog.js';
 import { ApiError, apiError } from './errors.js';
 import { assertSameOrigin, panelKey, requireSession } from './shared.js';
+import { estimateUsageUsd } from '../pricing.js';
 
 const RANGES = Object.freeze({
   '1d': { bucketMs: 3_600_000, buckets: 24 },
@@ -143,17 +144,24 @@ function summary(db, catalog, config, upstream, user, range) {
     });
   }
 
-  const models = stmt(db, `SELECT model, COUNT(*) AS requests, COALESCE(SUM(ok), 0) AS ok,
-    COALESCE(SUM(total_tokens), 0) AS tokens FROM usage
-    WHERE user_id = ? AND created_at >= ? GROUP BY model ORDER BY requests DESC LIMIT 12`)
-    .all(user.id, since)
-    .map((row) => ({
-      model: row.model,
-      requests: Number(row.requests),
-      ok: Number(row.ok),
-      tokens: Number(row.tokens),
-      share: requests === 0 ? 0 : Number(row.requests) / requests,
-    }));
+  const modelRows = stmt(db, `SELECT model, COUNT(*) AS requests, COALESCE(SUM(ok), 0) AS ok,
+    COALESCE(SUM(total_tokens), 0) AS tokens,
+    COALESCE(SUM(input_tokens), 0) AS input_tokens,
+    COALESCE(SUM(output_tokens), 0) AS output_tokens,
+    COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+    COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens FROM usage
+    WHERE user_id = ? AND created_at >= ? GROUP BY model ORDER BY requests DESC`)
+    .all(user.id, since);
+  const models = modelRows.map((row) => ({
+    model: row.model,
+    requests: Number(row.requests),
+    ok: Number(row.ok),
+    tokens: Number(row.tokens),
+    share: requests === 0 ? 0 : Number(row.requests) / requests,
+    estimated_usd: estimateUsageUsd(row),
+  }));
+  const estimatedUsd = models.reduce((total, model) => total + (model.estimated_usd ?? 0), 0);
+  models.splice(12);
 
   const recent = stmt(db, `SELECT id, endpoint, model, status, ok, streamed, total_tokens,
     duration_ms, first_token_ms, created_at, key_name, error_code FROM usage
@@ -200,6 +208,7 @@ function summary(db, catalog, config, upstream, user, range) {
       total_tokens: Number(totals?.total_tokens ?? 0),
       avg_duration_ms: requests === 0 ? 0 : Number(totals.duration_ms) / requests,
       avg_first_token_ms: firstTokenSamples === 0 ? 0 : Number(totals.first_sum) / firstTokenSamples,
+      estimated_usd: estimatedUsd,
     },
     series,
     models,

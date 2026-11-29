@@ -71,7 +71,6 @@ export function loadConfig(env = process.env) {
 
   const allowedAccounts = accountAllowlist(env.AUTH_ALLOWED_EMAILS);
   const allowedDomains = domainAllowlist(env.AUTH_ALLOWED_DOMAINS);
-  const openSignups = booleanSetting(env, 'AUTH_OPEN_SIGNUPS', false);
 
   const origin = upstreamOrigin(env.DEEPAI_ORIGIN);
   const database = resolve(ROOT, String(env.DATABASE ?? '').trim() || join('data', 'gateway.db'));
@@ -106,7 +105,6 @@ export function loadConfig(env = process.env) {
     auth: {
       allowedAccounts,
       allowedDomains,
-      openSignups,
       sessionTtlMs: integerSetting(env, 'SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
       loginAttempts: integerSetting(env, 'LOGIN_ATTEMPTS', 30, 1, 1_000),
       loginWindowMs: 15 * 60_000,
@@ -122,7 +120,7 @@ export function loadConfig(env = process.env) {
       usageMaxRows: integerSetting(env, 'USAGE_MAX_ROWS', 250_000, 0, 10_000_000),
     },
 
-    version: '2.1.1',
+    version: '2.2.0',
   };
 
   if (!['debug', 'info', 'warn', 'error', 'silent'].includes(config.logLevel)) {
@@ -152,7 +150,7 @@ export function accountAllowed(config, account) {
   const address = asciiLower(account.trim());
   if (address === '' || /[\s\u0000-\u001f\u007f]/.test(address)) return false;
   if (config.auth.allowedAccounts.size === 0 && config.auth.allowedDomains.size === 0) {
-    return config.auth.openSignups === true;
+    return true;
   }
   if (config.auth.allowedAccounts.has(address)) return true;
   const parts = address.split('@');
@@ -167,7 +165,6 @@ export function describeConfig(config) {
     database: config.database,
     upstreamKeys: config.upstream.keys.length,
     allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
-    openSignups: config.auth.openSignups,
     maxConcurrent: config.upstream.maxConcurrent,
     maxKeys: config.limits.maxKeys,
   };

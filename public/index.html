@@ -41,6 +41,14 @@
         </svg>
       </button>
       <div class="picker">
+        <button class="btn btn--ghost btn--sm picker__button" id="currency-button" aria-haspopup="listbox"
+          aria-expanded="false" data-i18n-attr="title:common.currency,aria-label:common.currency"
+          title="Currency" aria-label="Currency">
+          <span class="picker__sign" id="currency-sign" aria-hidden="true">$</span>
+        </button>
+        <div class="picker__menu" id="currency-menu" role="listbox" hidden></div>
+      </div>
+      <div class="picker">
         <button class="btn btn--ghost btn--sm picker__button" id="locale-button" aria-haspopup="listbox"
           aria-expanded="false" data-i18n-attr="title:common.language,aria-label:common.language"
           title="Language" aria-label="Language">

@@ -23,13 +23,34 @@ export function isCrossOrigin(req, config) {
     return origin !== config.publicUrl;
   }
 
-  if (!isLoopback(configured.hostname)) return origin !== configured.origin;
+  if (!isLoopback(configured.hostname)) {
+    if (origin === configured.origin) return false;
+    if (config.trustProxy === true && requestHostMatches(parsed, firstHeader(req.headers['x-forwarded-host']))) return false;
+    return true;
+  }
 
   const host = req.headers.host;
+  if (requestHostMatches(parsed, host)) return false;
+  if (config.trustProxy === true && requestHostMatches(parsed, firstHeader(req.headers['x-forwarded-host']))) return false;
   if (typeof host !== 'string' || host === '') return origin !== configured.origin;
   const hostname = hostnameOf(host);
   if (hostname === '' || !isLocalHostname(hostname)) return origin !== configured.origin;
   return parsed.host.toLowerCase() !== host.toLowerCase();
+}
+
+function firstHeader(value) {
+  if (typeof value !== 'string') return '';
+  return value.split(',')[0].trim();
+}
+
+function requestHostMatches(parsed, host) {
+  if (typeof host !== 'string' || host === '') return false;
+  try {
+    const request = new URL(`${parsed.protocol}//${host}`);
+    return parsed.host === request.host;
+  } catch {
+    return false;
+  }
 }
 
 function isLoopback(hostname) {

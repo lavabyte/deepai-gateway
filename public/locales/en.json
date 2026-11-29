@@ -37,7 +37,6 @@
   "signin.pasteTheAddress": "Paste the callback address first.",
   "signin.allowlist": "Access is limited to approved accounts.",
   "signin.anyAccount": "No account allowlist is configured.",
-  "signin.closed": "Sign-in is closed until an allowlist or AUTH_OPEN_SIGNUPS=1 is configured.",
   "signin.signedIn": "Signed in.",
   "auth.rate_limited": "Too many sign-in attempts. Wait a few minutes and try again.",
   "auth.state": "The sign-in link expired or was already used. Start again.",
@@ -161,5 +160,11 @@
   "toast.signedOut": "Signed out.",
   "common.signedOut": "Not signed in",
   "common.yes": "Yes",
-  "common.no": "No"
+  "common.no": "No",
+  "common.currency": "Currency",
+  "signin.tutorial": "Watch the sign-in",
+  "overview.estimatedValue": "Estimated value",
+  "overview.estimatedValueFoot": "Reference prices, not a DeepAI charge.",
+  "currency.unavailable": "No exchange rate is available; amounts stay in USD.",
+  "currency.rateNote": "Rate from {when}, shown in {code}."
 }
