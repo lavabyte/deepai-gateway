@@ -140,6 +140,7 @@
   "models.subtitle": "Jedes Modell, das der Upstream diesem Gateway aktuell anbietet. Die Verfügbarkeit folgt deinem DeepAI-Konto.",
   "models.needsSignInTitle": "Anmelden, um den Katalog zu laden",
   "models.needsSignInBody": "DeepAI stellt die Modellliste einem angemeldeten Konto bereit. Nach der ersten Anmeldung wird sie hier zwischengespeichert, damit die Modelle-Seite öffentlich bleibt.",
+  "models.reconnectBody": "Dieser Browser ist angemeldet, aber das Gateway hat noch keinen DeepAI-Schlüssel dafür - meist weil die Sitzung älter als diese Version ist. Melde dich erneut an, dann lädt die Modellliste sofort.",
   "models.empty": "Der Katalog ist gerade leer. Lade gleich neu.",
   "models.context": "Kontext",
   "models.maxOutput": "Max. Ausgabe",

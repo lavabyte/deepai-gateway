@@ -8,6 +8,7 @@ import { ApiError, apiError } from './errors.js';
 import { assertSameOrigin, panelKey, requireSession } from './shared.js';
 import { estimateUsageUsd } from '../pricing.js';
 import { refreshAccount } from '../upstream/account.js';
+import { sessionCookieName, sessionFromRequest } from '../auth/session.js';
 
 const RANGES = Object.freeze({
   '1d': { bucketMs: 3_600_000, buckets: 24 },
@@ -29,9 +30,15 @@ export function registerPanelRoutes(router, context) {
     }
   };
 
-  const open = (handler) => async (ctx) => {
+  const withOptionalSession = (handler) => async (ctx) => {
     try {
-      await handler(ctx);
+      let session = null;
+      try {
+        session = sessionFromRequest(db, ctx.req, Date.now(), sessionCookieName(config.cookieSecure));
+      } catch {
+        session = null;
+      }
+      await handler({ ...ctx, session });
     } catch (error) {
       sendPanelError(ctx.res, logger, error);
     }
@@ -68,12 +75,16 @@ export function registerPanelRoutes(router, context) {
     json(res, 200, keyList(db, catalog, config, session.user));
   }));
 
-  router.get('/api/panel/models', open(async ({ res }) => {
+  router.get('/api/panel/models', withOptionalSession(async ({ res, session }) => {
     let models;
     try {
-      models = await catalog.ensure();
+      models = catalog.snapshot() === null ? await catalog.warm() : await catalog.ensure();
     } catch (error) {
       if (error?.code === 'no_upstream_key') {
+        if (session !== null) {
+          logger.warn('model catalogue has no DeepAI key for a signed-in session');
+          throw apiError(503, 'catalog_signin_required', 'This session has no DeepAI key stored. Sign in again to load models.');
+        }
         throw apiError(503, 'catalog_not_ready', 'Models load after the first DeepAI sign-in.');
       }
       throw apiError(503, 'catalog_unavailable', 'The model catalog is unavailable.');

@@ -45,7 +45,6 @@ describe('gateway integration', () => {
         DATABASE: dbPath,
         LOG_LEVEL: 'error',
         LOG_REQUESTS: 'false',
-        DEEPAI_API_KEYS: UPSTREAM_KEY,
         DEEPAI_ORIGIN: `http://127.0.0.1:${upstreamPort}`,
         AUTH_ALLOWED_EMAILS: 'test@example.com',
       },

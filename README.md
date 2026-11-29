@@ -307,9 +307,11 @@ backup:
 sqlite3 data/gateway.db ".backup 'gateway-$(date +%F).db'"
 ```
 
-The database contains account identities, session digests, key digests and
-usage history. It does not contain plaintext API keys. Protect it as a secret;
-the file is created owner-only (`0600`).
+The database contains account identities, session digests, gateway key
+digests, usage history, and the DeepAI upstream key needed to call DeepAI. It
+does not contain plaintext gateway API keys. A copy of the database can spend
+the signed-in DeepAI account's credits, so protect it as a secret; the file is
+created owner-only (`0600`).
 
 ## Security notes
 
@@ -323,8 +325,8 @@ the file is created owner-only (`0600`).
   `HttpOnly` cookie set when the flow started and come from the same source
   address. The pasted callback is intentionally portable, so only paste an
   address you created yourself; it signs you into the account that generated
-  it. The exchanged upstream key is used only for the account check and is
-  discarded.
+  it. The exchanged upstream key is stored in the owner-only SQLite file and
+  is used for that account's API calls and as the catalogue read key.
 - The account allowlist compares the DeepAI account name (usually an e-mail),
   lowercasing ASCII only so Unicode lookalikes do not match. It is an access
   filter, not independent proof that the account owns the domain; prefer exact
@@ -367,10 +369,15 @@ test/                    integration suite with a stub upstream
 
 - **`not_configured` / 503**: neither the signed-in account nor
   `DEEPAI_API_KEYS` supplied an upstream key.
-- **`catalog_unavailable` / 503**: no account has signed in yet, the upstream
-  refused the stored key, is unreachable, or returned an empty catalogue.
-  Sign in once; after that the last good catalogue is cached in SQLite and is
-  served to signed-out visitors too. Check `LOG_LEVEL=debug`.
+- **`catalog_not_ready` / 503**: no DeepAI key is stored yet. Sign in once;
+  the catalogue read starts immediately after the callback.
+- **`catalog_signin_required` / 503**: this browser has a session from an older
+  build that did not store the upstream key. Open Models and use **Open DeepAI
+  sign-in** again; the existing session is updated in place.
+- **`catalog_unavailable` / 503**: the upstream refused the stored key, is
+  unreachable, or returned an empty catalogue. Sign in again; after a good
+  read the last catalogue is cached in SQLite and is served to signed-out
+  visitors too. Check `LOG_LEVEL=debug`.
 - **Sign-in redirects with `?auth_error=...`**: `expired` means the
   callback was already used or older than five minutes; `invalid_callback`
   means the pasted address is incomplete; `exchange_failed` means DeepAI

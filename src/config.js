@@ -120,7 +120,7 @@ export function loadConfig(env = process.env) {
       usageMaxRows: integerSetting(env, 'USAGE_MAX_ROWS', 250_000, 0, 10_000_000),
     },
 
-    version: '2.2.0',
+    version: '2.2.1',
   };
 
   if (!['debug', 'info', 'warn', 'error', 'silent'].includes(config.logLevel)) {

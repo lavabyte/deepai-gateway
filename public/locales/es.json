@@ -140,6 +140,7 @@
   "models.subtitle": "Todos los modelos que el origen ofrece actualmente a esta puerta de enlace. La disponibilidad depende de tu cuenta de DeepAI.",
   "models.needsSignInTitle": "Inicia sesión para cargar el catálogo",
   "models.needsSignInBody": "DeepAI entrega la lista de modelos a una cuenta con sesión. Tras el primer inicio de sesión se guarda aquí, así que la página de modelos sigue siendo pública.",
+  "models.reconnectBody": "Este navegador tiene una sesión iniciada, pero la puerta de enlace aún no tiene una clave de DeepAI para ella, normalmente porque la sesión es anterior a esta versión. Inicia sesión de nuevo y la lista de modelos se cargará al instante.",
   "models.empty": "El catálogo está vacío ahora mismo. Recarga en un momento.",
   "models.context": "Contexto",
   "models.maxOutput": "Salida máxima",

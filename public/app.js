@@ -484,9 +484,10 @@ async function render() {
       try {
         state.models = await api('/api/panel/models');
       } catch (error) {
-        if (error.code === 'catalog_not_ready' && state.session?.signedIn !== true) {
+        if (error.code === 'catalog_not_ready' || error.code === 'catalog_signin_required') {
           if (renderId !== state.renderId) return;
-          renderModelsWaiting();
+          if (state.session?.signedIn === true) renderModelsReconnect();
+          else renderModelsWaiting();
           return;
         }
         throw error;
@@ -813,6 +814,14 @@ function accountCard(data) {
           issue ?? t('account.balanceUnknown'),
         ),
     issue !== null && hasBalance ? h('div', { class: 'note note--warning mt-3', text: issue }) : null,
+    account.hasUpstreamKey === false
+      ? h('div', { class: 'note note--warning mt-3' },
+          h('div', { text: t('account.upstreamMissing') }),
+          h('div', { class: 'row mt-2' },
+            h('a', { class: 'btn btn--secondary btn--sm', href: '/login', text: t('signin.getUrl') }),
+          ),
+        )
+      : null,
     h('div', { class: 'row mt-3 row--wrap' },
       refresh,
       forget,
@@ -903,6 +912,24 @@ function renderModelsWaiting() {
     ),
   );
 }
+function renderModelsReconnect() {
+  clear(view);
+  view.append(
+    h('div', { class: 'page__head' },
+      h('h1', { class: 'page__title', text: t('models.title') }),
+      h('p', { class: 'page__sub', text: t('models.subtitle') }),
+    ),
+    h('div', { class: 'card empty' },
+      h('div', { class: 'empty__title', text: t('models.needsSignInTitle') }),
+      h('div', { text: t('models.reconnectBody') }),
+      h('div', { class: 'row mt-3' },
+        h('a', { class: 'btn btn--primary', href: '/login', text: t('signin.getUrl') }),
+      ),
+    ),
+  );
+}
+
+
 function renderModels() {
   const data = state.models;
   const head = h('div', { class: 'page__head row row--between row--wrap' },

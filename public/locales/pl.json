@@ -140,6 +140,7 @@
   "models.subtitle": "Wszystkie modele, które upstream obecnie oferuje temu gatewayowi. Dostępność zależy od Twojego konta DeepAI.",
   "models.needsSignInTitle": "Zaloguj się, aby wczytać katalog",
   "models.needsSignInBody": "DeepAI udostępnia listę modeli zalogowanemu kontu. Po pierwszym logowaniu katalog jest tutaj zapisany, więc strona Models pozostaje publiczna.",
+  "models.reconnectBody": "Ta przeglądarka jest zalogowana, ale brama nie ma jeszcze klucza DeepAI dla tej sesji - zwykle dlatego, że sesja pochodzi sprzed tej wersji. Zaloguj się ponownie, a lista modeli wczyta się od razu.",
   "models.empty": "Katalog jest teraz pusty. Odśwież za chwilę.",
   "models.context": "Kontekst",
   "models.maxOutput": "Maks. wyjście",

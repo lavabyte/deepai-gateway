@@ -140,6 +140,7 @@
   "models.subtitle": "Every model the upstream currently offers to this gateway. Availability follows your DeepAI account.",
   "models.needsSignInTitle": "Sign in to load the catalogue",
   "models.needsSignInBody": "DeepAI supplies the model list to a signed-in account. After the first sign-in it is cached here, so the Models page stays public.",
+  "models.reconnectBody": "This browser is signed in, but the gateway has no DeepAI key for it yet - usually because the session predates this version. Sign in once more and the model list loads immediately.",
   "models.empty": "The catalogue is empty right now. Reload in a moment.",
   "models.context": "Context",
   "models.maxOutput": "Max output",
