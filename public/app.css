@@ -1,8 +1,3 @@
-/* ==========================================================================
-   DeepAI Gateway - Geist design language (Vercel)
-   Monochrome frame, hairline structure, chroma reserved for status.
-   ========================================================================== */
-
 :root {
   --bg: #ffffff;
   --bg-soft: #fafafa;
@@ -24,7 +19,6 @@
   --badge-amber-bg: #fff8ec; --badge-amber-tx: #b45309;
   --badge-violet-bg: #f5edff; --badge-violet-tx: #7928ca;
 
-  /* Destructive actions: red text on a faint red wash. */
   --danger-ink: #c81e1e;
   --danger-tint: rgba(238, 0, 0, .07);
   --danger-tint-strong: rgba(238, 0, 0, .13);
@@ -58,7 +52,6 @@
   --badge-amber-bg: #3a2a0e; --badge-amber-tx: #fbbf24;
   --badge-violet-bg: #2a1740; --badge-violet-tx: #c4a5ff;
 
-  /* Lighter ink and a stronger wash, so the pair stays legible on black. */
   --danger-ink: #ff8a8a;
   --danger-tint: rgba(255, 122, 122, .12);
   --danger-tint-strong: rgba(255, 122, 122, .2);
@@ -66,8 +59,6 @@
 
   --shadow-pop: 0 0 0 1px rgba(255, 255, 255, .1), 0 8px 24px rgba(0, 0, 0, .6);
 }
-/* The OS preference, used until the user makes an explicit choice.
-   `:root:not([data-theme])` keeps a stored choice authoritative. */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
     --bg: #000000;
@@ -88,7 +79,6 @@
     --badge-amber-bg: #3a2a0e; --badge-amber-tx: #fbbf24;
     --badge-violet-bg: #2a1740; --badge-violet-tx: #c4a5ff;
 
-  /* Lighter ink and a stronger wash, so the pair stays legible on black. */
   --danger-ink: #ff8a8a;
   --danger-tint: rgba(255, 122, 122, .12);
   --danger-tint-strong: rgba(255, 122, 122, .2);
@@ -102,15 +92,9 @@
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { -webkit-text-size-adjust: 100%; }
 
-/* The `hidden` attribute must beat layout rules such as `display: flex` and
-   `display: grid`. Without this, a "hidden" element keeps rendering and keeps
-   intercepting clicks - the bug that left hidden form fields on screen and let
-   the closed modal swallow clicks. */
 [hidden] { display: none !important; }
 
-/* --------------------------------------------------------------- scrollbars */
 
-/* Firefox. */
 html {
   scrollbar-color: var(--hairline-strong) transparent;
   scrollbar-width: thin;
@@ -119,8 +103,6 @@ html {
   scrollbar-color: rgba(255, 255, 255, .22) transparent;
 }
 
-/* WebKit / Blink. A transparent track with a hairline thumb keeps the frame
-   monochrome; the thumb only gains contrast on hover. */
 ::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
@@ -151,7 +133,6 @@ a:hover { text-decoration: underline; }
 button { font-family: var(--sans); }
 code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 
-/* ---------------------------------------------------------------- topbar */
 
 .topbar {
   position: sticky; top: 0; z-index: 40;
@@ -166,14 +147,10 @@ code, .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 }
 .brand { display: flex; align-items: center; gap: 9px; color: var(--ink); }
 .brand:hover { text-decoration: none; }
-/* The supplied mark is one glyph in two colours, so the visible one is chosen by
-   theme rather than by script: two <img> elements, one displayed. A logo that has
-   to wait for JavaScript is a logo that can be missing. */
 .brand__mark { width: 20px; height: 20px; flex: none; display: block; }
 .brand__logo { width: 20px; height: 20px; display: none; }
 html[data-theme="light"] .brand__logo--on-light,
 html[data-theme="dark"] .brand__logo--on-dark { display: block; }
-/* No explicit choice: the OS decides, exactly as the palette does. */
 @media (prefers-color-scheme: light) {
   html:not([data-theme]) .brand__logo--on-light { display: block; }
 }
@@ -193,7 +170,6 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
 
 .topbar__right { display: flex; align-items: center; gap: 10px; }
 
-/* --------------------------------------------------------------- primitives */
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -204,7 +180,6 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
   white-space: nowrap; text-decoration: none;
 }
 .btn:disabled { opacity: .45; cursor: default; }
-/* `a:hover` is more specific than `.btn`, so a link styled as a button underlined itself. */
 .btn:hover { text-decoration: none; }
 .btn--primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .btn--primary:hover:not(:disabled) { opacity: .85; }
@@ -215,8 +190,6 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
 .btn--danger { background: var(--error); color: #fff; border-color: var(--error); }
 .btn--danger:hover:not(:disabled) { opacity: .88; }
 
-/* Revoke and Remove: red enough to read as destructive, quiet enough not to
-   compete with the primary action. A translucent tint keeps the row calm. */
 .btn--danger-ghost {
   background: var(--danger-tint);
   color: var(--danger-ink);
@@ -227,24 +200,16 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
   border-color: var(--danger-ink);
 }
 
-/* The one auth control in the top bar. It appears only when signed in, where it ends the
-   session; there is no matching sign-in button, because the overview is the form. */
 .btn--signout { background: var(--surface); border-color: var(--hairline); }
 .btn--signout:hover:not(:disabled) { background: #c81e1e; border-color: #c81e1e; color: #fff; }
 .btn--sm { height: 28px; padding: 0 9px; font-size: 12px; }
 .btn--icon { width: 34px; padding: 0; }
 .btn--icon.btn--sm { width: 28px; }
 
-/* ---------------------------------------------------- language and currency */
 
 .picker { position: relative; }
 .picker__button { padding: 0 6px; font-size: 15px; line-height: 1; }
 .picker__sign { font-size: 15px; line-height: 1; }
-/*
- * Sized to what it holds rather than to a guessed width: the entries are a flag or a
- * currency sign, so a menu fixed at some comfortable width is mostly empty space next to
- * one character. `right: 0` keeps it under its button either way.
- */
 .picker__menu {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 60;
   width: fit-content; padding: 4px;
@@ -316,10 +281,8 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
   background-position: calc(100% - 14px) 14px, calc(100% - 9px) 14px;
   background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
 }
-/* A callback address is read character by character, so it is set in the mono face. */
 .input--url { font-family: var(--mono); letter-spacing: .01em; }
 
-/* "Get callback url" is an anchor with the button classes, so it opens in a new tab. */
 .btn.is-disabled { opacity: .45; pointer-events: none; }
 
 .field { display: flex; flex-direction: column; gap: 6px; }
@@ -334,15 +297,12 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
 .step__list { margin: 0 0 2px; padding-left: 18px; }
 .step__list li { margin-bottom: 4px; }
 .step__list li:last-child { margin-bottom: 0; }
-/* Inside the warning tone the field must stay legible, so it opts out of the
-   inherited colour and keeps its own surface. */
 .step .textarea, .step .input { background: var(--surface); color: var(--ink); }
 .step .field__hint code { background: var(--bg-soft); }
 
 
 .table { width: 100%; border-collapse: collapse; font-size: 13px; }
 
-/* Wide data tables scroll inside their card instead of widening the page. */
 .table-wrap { width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .table-wrap .table { min-width: 520px; }
 .table th {
@@ -380,13 +340,7 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
   border: 1px solid var(--hairline); background: var(--bg-soft);
 }
 .note--warning { background: var(--badge-amber-bg); border-color: var(--warning); color: var(--badge-amber-tx); }
-/* A hint that prevents a mistake, rather than a warning about a failure. */
 .note--error { background: var(--badge-red-bg); border-color: var(--error); color: var(--badge-red-tx); }
-/*
- * The sign-in steps. This is the one thing on a signed-out screen that has to be read before
- * anything can happen, so it is larger than body copy and in the attention colour rather than
- * the ordinary one: at 13px in grey it read as a footnote beside the button it explains.
- */
 .note--attention {
   background: var(--badge-amber-bg); border-color: var(--warning); color: var(--badge-amber-tx);
   padding: 14px 16px; font-size: 15px; line-height: 1.6;
@@ -394,31 +348,9 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
 .note--attention .step__list { margin: 0; padding-left: 20px; }
 .note--attention li { margin: 4px 0; }
 .note--attention strong { font-weight: 600; }
-/*
- * The rule about which DeepAI accounts work, stated before the steps rather than after them.
- *
- * Blue, not amber: nothing has gone wrong here and nothing needs fixing - it is how the
- * service is built - and the amber box below it is the instructions, which must not look like
- * the same kind of message. Margin above and below, because this line introduces the steps and
- * has to sit apart from both the heading and the box it explains.
- */
 .note--info {
   background: var(--badge-blue-bg); border-color: var(--badge-blue-tx); color: var(--badge-blue-tx);
   margin: 16px 0;
-}
-
-/* The short film of the three steps, at the foot of the box it belongs to. */
-.signin-tutorial { margin-top: 10px; font-weight: 600; }
-.signin-video {
-  margin-top: 8px; width: 100%; height: auto; display: block;
-  /*
-   * A recorded window, so the aspect is the recording's own: reserving it up front keeps the
-   * box from reflowing once the metadata arrives. No poster, because the first frame is the
-   * opening of a walkthrough, not a still of it.
-   */
-  aspect-ratio: 2520 / 1080;
-  border-radius: var(--radius);
-  background: #000;
 }
 
 .snippet {
@@ -427,7 +359,6 @@ html[data-theme="dark"] .brand__logo--on-dark { display: block; }
   border: 1px solid var(--hairline); border-radius: var(--radius);
   font-family: var(--mono); font-size: 12.5px;
 }
-/* A key the visitor has to press, so it should not read as prose. */
 kbd {
   font-family: var(--mono); font-size: 11px; line-height: 1;
   padding: 2px 5px; border-radius: 4px;
@@ -443,7 +374,6 @@ kbd {
 }
 .snippet__copy:hover { border-color: var(--hairline-strong); color: var(--ink); }
 
-/* ------------------------------------------------------------------ layout */
 
 .page { max-width: var(--maxw); margin: 0 auto; padding: 28px 24px 72px; }
 .page__head { margin-bottom: 22px; }
@@ -465,7 +395,6 @@ kbd {
 .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mt-2 { margin-top: 8px; } .mt-3 { margin-top: 14px; }
 
-/* ------------------------------------------------------------------ toasts */
 
 .toasts {
   position: fixed; right: 20px; bottom: 20px; z-index: 90;
@@ -480,7 +409,6 @@ kbd {
 .toast--error { background: var(--error); color: #fff; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
-/* ------------------------------------------------------------------- modal */
 
 .modal-backdrop {
   position: fixed; inset: 0; z-index: 80;
@@ -501,7 +429,6 @@ kbd {
 .modal__title { font-size: 15px; font-weight: 600; letter-spacing: -.02em; }
 .modal__body { padding: 20px; overflow-y: auto; }
 
-/* ------------------------------------------------------------------ models */
 
 .model-row { display: flex; align-items: center; gap: 12px; }
 .model-row__name { font-weight: 500; }
@@ -514,7 +441,6 @@ kbd {
 }
 .pill[data-on="true"] { background: var(--badge-blue-bg); color: var(--badge-blue-tx); border-color: currentColor; }
 
-/* ----------------------------------------------------------------- spinner */
 
 .spinner {
   width: 15px; height: 15px; border-radius: 999px; flex: none;
@@ -524,15 +450,12 @@ kbd {
 @keyframes spin { to { transform: rotate(360deg); } }
 .loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 48px; color: var(--text-2); font-size: 13px; }
 
-/* ------------------------------------------------------------- responsive */
 
 @media (max-width: 1080px) {
   .grid--main { grid-template-columns: minmax(0, 1fr); }
   .grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
-  /* Two rows: identity + account on top, navigation below. A single row
-     cannot hold the brand, three links, the account pill and the toggle. */
   .topbar__inner { padding: 0 16px; gap: 0; height: auto; flex-wrap: wrap; row-gap: 4px; }
   .topbar__inner { padding-top: 10px; }
   .brand { order: 1; }
@@ -540,7 +463,6 @@ kbd {
   .nav { order: 3; flex: 1 0 100%; gap: 0; overflow-x: auto; padding-bottom: 6px; }
   .nav__link { padding: 6px 9px; }
   .brand__name { display: none; }
-  /* The account pill must not push the theme toggle off-screen. */
   #account-badge { max-width: 150px; overflow: hidden; }
   #account-badge-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .page { padding: 20px 16px 64px; }
@@ -548,4 +470,14 @@ kbd {
   .table th, .table td { padding-left: 14px; padding-right: 14px; }
   .table-wrap .table { min-width: 460px; }
   .hide-sm { display: none; }
+}
+
+.grid--2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.signin-wrap { display: grid; place-items: center; min-height: calc(100vh - 220px); padding: 24px 0; }
+.signin-card { width: min(420px, 100%); }
+.btn--wide { width: 100%; justify-content: center; }
+
+@media (max-width: 720px) {
+  .grid--2 { grid-template-columns: minmax(0, 1fr); }
+  .signin-wrap { min-height: calc(100vh - 180px); }
 }

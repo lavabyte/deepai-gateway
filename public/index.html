@@ -4,30 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>DeepAI Gateway</title>
+<meta name="description" content="A small OpenAI- and Anthropic-compatible gateway for DeepAI Code.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/app.css">
 <link rel="icon" type="image/png" sizes="32x32" href="/icon-black-32.png" id="favicon">
 <link rel="apple-touch-icon" href="/icon-black.png">
-<script>
-  /*
-   * Pick the tab icon that is actually visible, before the first paint.
-   *
-   * The artwork is one glyph in two colours, so each disappears against the
-   * opposite background. CSS can choose between two <img> elements but cannot
-   * touch a favicon at all, so this one case is decided here rather than in
-   * app.js - which also keeps the tab from showing the wrong mark while the
-   * module loads.
-   */
-  (function () {
-    var stored = null;
-    try { stored = localStorage.getItem('deepai-gateway-theme'); } catch (e) {}
-    var dark = stored === 'dark'
-      || (stored !== 'light' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-    if (dark) document.getElementById('favicon').href = '/icon-32.png';
-  })();
-</script>
+<script src="/theme.js"></script>
 </head>
 <body>
 
@@ -40,9 +24,9 @@
       </span>
       <span class="brand__name">DeepAI Gateway</span>
     </a>
-    <nav class="nav">
+    <nav class="nav" id="nav">
       <a class="nav__link" href="/#/" data-route="home" data-i18n="nav.overview">Overview</a>
-      <a class="nav__link" href="/models" data-route="models" data-i18n="nav.models">Models</a>
+      <a class="nav__link" href="/#/models" data-route="models" data-i18n="nav.models">Models</a>
       <a class="nav__link" href="/#/keys" data-route="keys" data-i18n="nav.keys">API Keys</a>
     </nav>
     <div class="topbar__right">
@@ -60,23 +44,15 @@
         <button class="btn btn--ghost btn--sm picker__button" id="locale-button" aria-haspopup="listbox"
           aria-expanded="false" data-i18n-attr="title:common.language,aria-label:common.language"
           title="Language" aria-label="Language">
-          <span class="picker__sign" id="locale-flag" aria-hidden="true">🇬🇧</span>
+          <span class="picker__sign" id="locale-flag" aria-hidden="true">EN</span>
         </button>
         <div class="picker__menu" id="locale-menu" role="listbox" hidden></div>
-      </div>
-      <div class="picker">
-        <button class="btn btn--ghost btn--sm picker__button" id="currency-button" aria-haspopup="listbox"
-          aria-expanded="false" data-i18n-attr="title:common.currency,aria-label:common.currency"
-          title="Currency" aria-label="Currency">
-          <span class="picker__sign" id="currency-sign" aria-hidden="true">$</span>
-        </button>
-        <div class="picker__menu" id="currency-menu" role="listbox" hidden></div>
       </div>
     </div>
   </div>
 </header>
 
-<main class="page" id="view" aria-live="polite"><!--view--></main>
+<main class="page" id="view" aria-live="polite"></main>
 
 <div class="toasts" id="toasts"></div>
 
@@ -93,8 +69,6 @@
     <div class="modal__body" id="modal-body"></div>
   </div>
 </div>
-
-<template id="model-pills"><!--model-pills--></template>
 
 <script type="module" src="/app.js"></script>
 </body>

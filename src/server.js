@@ -1,0 +1,303 @@
+import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { loadConfig, describeConfig } from './config.js';
+import { createLogger } from './log.js';
+import { openDatabase, getMeta, setMeta, pruneExpired, pruneUsage, optimize } from './db.js';
+import { randomToken } from './util.js';
+import { Router } from './http/router.js';
+import { errorJson, html, json, securityHeaders, text } from './http/respond.js';
+import { loadAssets, serveAsset } from './http/static.js';
+import { ConcurrencyGate, RateLimiter } from './http/limiter.js';
+import { installIdentity } from './upstream/identity.js';
+import { createTransport } from './upstream/transport.js';
+import { Catalog, publicModel } from './upstream/catalog.js';
+import { UpstreamClient } from './upstream/client.js';
+import { registerAuthRoutes } from './auth/routes.js';
+import { registerPanelRoutes } from './api/panel.js';
+import { registerOpenAIRoutes } from './api/openai.js';
+import { registerAnthropicRoutes } from './api/anthropic.js';
+import { renderModelsPage, modelsLocale } from './web/models-page.js';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+process.umask(0o077);
+
+let config;
+try {
+  config = loadConfig(process.env);
+} catch (error) {
+  process.stderr.write(`DeepAI Gateway cannot start: ${error?.message ?? error}\n`);
+  process.exit(1);
+}
+
+const logger = createLogger(config.logLevel);
+const db = openDatabase(config.database);
+installIdentity(db, config.upstream.machineId);
+
+const assets = loadAssets(ROOT);
+const indexHtml = versionAssets(readFileSync(resolve(ROOT, 'public', 'index.html'), 'utf8'), assets.version);
+
+const transport = createTransport({
+  proxy: config.upstream.proxy,
+  connections: config.upstream.maxConcurrent,
+});
+
+const catalog = new Catalog({
+  keys: config.upstream.keys,
+  laneVersion: config.upstream.laneVersion,
+  origin: config.upstream.origin,
+  logger,
+  fetchImpl: transport.fetch,
+  cached: getMeta(db, 'catalog'),
+  onUpdate: (serialized) => {
+    try { setMeta(db, 'catalog', serialized); } catch (error) { logger.warn(`catalog cache write failed: ${error.message}`); }
+  },
+});
+
+const upstream = new UpstreamClient({ config, logger, fetchImpl: transport.fetch });
+const gate = new ConcurrencyGate(config.upstream.maxConcurrent);
+const bodyGate = new ConcurrencyGate(Math.max(8, config.upstream.maxConcurrent));
+const apiLimiter = config.limits.requestsPerMinute > 0
+  ? new RateLimiter({ limit: config.limits.requestsPerMinute, windowMs: 60_000 })
+  : null;
+
+const router = new Router();
+registerAuthRoutes(router, { config, db, logger, fetchImpl: transport.fetch });
+registerPanelRoutes(router, { config, db, logger, catalog, upstream });
+registerOpenAIRoutes(router, {
+  config, db, logger, catalog, upstream, gate, bodyGate, limiter: apiLimiter,
+});
+registerAnthropicRoutes(router, {
+  config, db, logger, catalog, upstream, gate, bodyGate, limiter: apiLimiter,
+});
+
+const server = createServer((req, res) => {
+  handle(req, res).catch((error) => {
+    if (res.headersSent || res.writableEnded) {
+      if (!res.destroyed) res.end();
+      return;
+    }
+    if (error?.name === 'HttpError' && Number.isInteger(error.status)) {
+      errorJson(
+        res,
+        error.status,
+        error.code ?? 'request_failed',
+        error.expose === false ? 'The request could not be processed.' : error.message,
+        error.headers,
+      );
+      return;
+    }
+    logger.error(`request failed: ${error?.message ?? error}`);
+    errorJson(res, 500, 'internal_error', 'The gateway hit an unexpected error.');
+  });
+});
+
+server.headersTimeout = 20_000;
+server.requestTimeout = 30_000;
+server.keepAliveTimeout = 65_000;
+server.timeout = 180_000;
+server.on('timeout', (socket) => socket.destroy());
+server.maxHeadersCount = 100;
+
+async function handle(req, res) {
+  const startedAt = performance.now();
+  const requestId = randomToken(8);
+  res.setHeader('X-Request-Id', requestId);
+  securityHeaders(res, config.https);
+
+  let requestUrl;
+  try {
+    requestUrl = new URL(req.url ?? '/', config.publicUrl);
+  } catch {
+    errorJson(res, 400, 'invalid_url', 'Malformed request URL.');
+    return;
+  }
+
+  res.once('finish', () => {
+    if (!config.logRequests) return;
+    if (assets.get(requestUrl.pathname) !== undefined) return;
+    const statusCode = res.statusCode;
+    const logLine = `${req.method} ${requestUrl.pathname} ${statusCode} ${Math.round(performance.now() - startedAt)}ms`;
+    if (statusCode >= 500) logger.error(logLine);
+    else if (statusCode >= 400) logger.warn(logLine);
+    else logger.info(logLine);
+  });
+
+  if (requestUrl.pathname === '/healthz') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      errorJson(res, 405, 'method_not_allowed', 'Use GET for the health check.');
+      return;
+    }
+    let databaseOk = true;
+    try { db.prepare('SELECT 1').get(); } catch { databaseOk = false; }
+    json(res, databaseOk ? 200 : 503, {
+      ok: databaseOk,
+      version: config.version,
+      uptime: Math.round(process.uptime()),
+      database: databaseOk ? 'ok' : 'error',
+      upstream: upstream.configured,
+      models: catalog.snapshot()?.length ?? 0,
+    });
+    return;
+  }
+
+  const staticAsset = assets.get(requestUrl.pathname);
+  if (staticAsset !== undefined) {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      errorJson(res, 405, 'method_not_allowed', 'Static assets are read-only.');
+      return;
+    }
+    serveAsset(req, res, staticAsset);
+    return;
+  }
+
+  if (requestUrl.pathname === '/') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      errorJson(res, 405, 'method_not_allowed', 'The dashboard is read-only.');
+      return;
+    }
+    html(res, 200, indexHtml);
+    return;
+  }
+
+  if (requestUrl.pathname === '/models') {
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      errorJson(res, 405, 'method_not_allowed', 'The catalogue page is read-only.');
+      return;
+    }
+    await serveModels(res, req);
+    return;
+  }
+
+  const wasHandled = await router.handle(req, res, requestUrl, { requestId });
+  if (wasHandled) return;
+
+  const isApiPath = requestUrl.pathname.startsWith('/v1/')
+    || requestUrl.pathname.startsWith('/api/')
+    || requestUrl.pathname.startsWith('/auth/');
+  if (isApiPath) errorJson(res, 404, 'not_found', 'That endpoint does not exist.');
+  else text(res, 404, 'Not found');
+}
+
+async function serveModels(res, req) {
+  const locale = modelsLocale(req.headers.cookie, req.headers['accept-language']);
+  let models = [];
+  let failure = null;
+  try {
+    const rows = await catalog.ensure();
+    models = rows.map((model) => publicModel(model, catalog.fetchedAt));
+  } catch (error) {
+    failure = error?.code ?? 'upstream_error';
+    logger.warn(`models page: ${error?.message ?? error}`);
+  }
+  const page = renderModelsPage({
+    models,
+    locale,
+    version: config.version,
+    fetchedAt: catalog.fetchedAt,
+    error: failure,
+  });
+  html(res, failure === null ? 200 : 503, versionAssets(page, assets.version));
+}
+
+function versionAssets(markup, version) {
+  return markup
+    .replaceAll('/app.css', `/app.css?v=${version}`)
+    .replaceAll('/app.js', `/app.js?v=${version}`)
+    .replaceAll('/theme.js', `/theme.js?v=${version}`);
+}
+
+
+function maintain() {
+  try {
+    const expired = pruneExpired(db);
+    const removed = pruneUsage(db, config.retention.usageDays, config.retention.usageMaxRows);
+    optimize(db);
+    if (expired.sessions > 0 || expired.states > 0 || removed > 0) {
+      logger.debug(`maintenance: ${expired.sessions} sessions, ${expired.states} oauth states, ${removed} usage rows`);
+    }
+  } catch (error) {
+    logger.warn(`maintenance failed: ${error.message}`);
+  }
+}
+
+maintain();
+const maintenanceTimer = setInterval(maintain, 60 * 60_000);
+maintenanceTimer.unref?.();
+
+
+const boot = describeConfig(config);
+logger.info(`DeepAI Gateway ${config.version}`);
+logger.info(`listening on ${boot.listen}, public URL ${boot.publicUrl}`);
+logger.info(`database ${boot.database}`);
+logger.info(`upstream keys ${boot.upstreamKeys}, providers ${boot.providers.join(', ') || 'none'}`);
+
+server.listen(config.port, config.host, () => {
+  logger.info('ready');
+});
+
+server.on('error', (error) => {
+  logger.error(`server error: ${error.message}`);
+  process.exitCode = 1;
+});
+
+catalog.ensure()
+  .then((models) => logger.info(`catalog ready: ${models.length} models`))
+  .catch((error) => logger.warn(`catalog not ready: ${error.message}`));
+catalog.start();
+
+let closing = false;
+let checkInTimer = null;
+
+async function scheduleCheckIn() {
+  let result;
+  try {
+    result = await upstream.checkIn();
+  } catch (error) {
+    logger.warn(`upstream check-in failed: ${error?.message ?? error}`);
+    result = { ok: false, reason: 'error', seconds: 0 };
+  }
+  if (!result.ok && result.reason !== 'no-key') {
+    logger.warn(`upstream check-in: ${result.reason}`);
+  }
+  if (closing) return;
+  const lifetime = result.seconds > 0 ? result.seconds * 500 : 60_000;
+  const delay = Math.min(30 * 60_000, Math.max(30_000, lifetime));
+  checkInTimer = setTimeout(scheduleCheckIn, delay);
+  checkInTimer.unref?.();
+}
+
+scheduleCheckIn();
+
+function shutdown(signal) {
+  clearTimeout(checkInTimer);
+  if (closing) return;
+  closing = true;
+  logger.info(`${signal}: shutting down`);
+  catalog.stop();
+  clearInterval(maintenanceTimer);
+  server.close(() => {
+    cleanup();
+  });
+  server.closeIdleConnections?.();
+  const force = setTimeout(() => {
+    server.closeAllConnections?.();
+    cleanup();
+  }, 10_000);
+  force.unref?.();
+}
+
+function cleanup() {
+  try { db.close(); } catch {}
+  transport.close().catch(() => {});
+}
+
+process.once('SIGTERM', () => shutdown('SIGTERM'));
+process.once('SIGINT', () => shutdown('SIGINT'));
+
+process.on('unhandledRejection', (error) => {
+  logger.error(`unhandled rejection: ${error?.stack ?? error}`);
+});
