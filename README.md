@@ -48,7 +48,7 @@ cp .env.example .env
 # edit .env: set DEEPAI_API_KEYS and PUBLIC_URL, then allow sign-in:
 #   AUTH_ALLOWED_EMAILS=you@example.com   (recommended)
 #   AUTH_OPEN_SIGNUPS=1                   (accept every eligible account)
-npm ci --omit=dev
+npm install --omit=dev
 npm start
 ```
 
@@ -56,7 +56,8 @@ npm start
 Open `PUBLIC_URL` in a browser, sign in, create a key, and call the API.
 
 `npm run dev` adds Node's file watcher. `npm test` starts a stub upstream and
-runs the integration suite on an ephemeral port.
+runs the integration suite on an ephemeral port. The lockfile is not committed;
+`npm install` resolves the dependency range and writes it locally.
 
 ### Upgrading from 1.x
 
