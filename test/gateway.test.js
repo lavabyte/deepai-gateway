@@ -135,12 +135,31 @@ describe('gateway integration', () => {
     assert.equal(replay.body.error.code, 'expired');
   });
 
+  test('a second login reuses the pending flow for the browser', async () => {
+    const first = await startLogin();
+    const response = await fetch(`${baseUrl}/login?json=1`, {
+      headers: { cookie: first.loginCookie },
+    });
+    assert.equal(response.status, 200);
+    const second = await response.json();
+    assert.equal(
+      new URL(second.url).searchParams.get('state'),
+      new URL(first.url).searchParams.get('state'),
+    );
+  });
+
   test('direct callback needs the browser that started it', async () => {
     const flow = await startLogin();
     const state = new URL(flow.url).searchParams.get('state');
     const unbound = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, { redirect: 'manual' });
     assert.equal(unbound.status, 303);
     assert.equal(unbound.headers.get('location'), '/?auth_error=expired');
+    const duplicated = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, {
+      redirect: 'manual',
+      headers: { cookie: `${flow.loginCookie}; dg_login=${'a'.repeat(64)}` },
+    });
+    assert.equal(duplicated.status, 303);
+    assert.equal(duplicated.headers.get('location'), '/?auth_error=expired');
     const callback = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, {
       redirect: 'manual',
       headers: { cookie: flow.loginCookie },
@@ -178,6 +197,10 @@ describe('gateway integration', () => {
     const unavailable = await completeLogin(unavailableFlow, 'unavailable-code');
     assert.equal(unavailable.status, 503);
     assert.equal(unavailable.body.error.code, 'social_check_failed');
+    const limitedFlow = await startLogin();
+    const limited = await completeLogin(limitedFlow, 'limited-code');
+    assert.equal(limited.status, 503);
+    assert.equal(limited.body.error.code, 'social_check_failed');
   });
 
   test('panel summary, key list and models load', async () => {
@@ -520,7 +543,7 @@ function stubHandler(req, res) {
     req.on('end', () => {
       let body = {};
       try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
-      if (!['complete-code', 'direct-code', 'social-code', 'blocked-code', 'unavailable-code'].includes(body.code)) {
+      if (!['complete-code', 'direct-code', 'social-code', 'blocked-code', 'unavailable-code', 'limited-code'].includes(body.code)) {
         res.writeHead(400, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'bad code' } }));
         return;
@@ -528,7 +551,9 @@ function stubHandler(req, res) {
       const username = body.code === 'blocked-code' ? 'other@example.com' : 'test@example.com';
       const apiKey = body.code === 'social-code'
         ? 'social-key'
-        : body.code === 'unavailable-code' ? 'unavailable-key' : `key-${body.code}`;
+        : body.code === 'unavailable-code'
+          ? 'unavailable-key'
+          : body.code === 'limited-code' ? 'limited-key' : `key-${body.code}`;
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ api_key: apiKey, username, is_pro: true }));
     });
@@ -551,6 +576,11 @@ function stubHandler(req, res) {
     if (req.headers['api-key'] === 'social-key') {
       res.writeHead(403, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: { code: 'social_login_required', message: 'social login required' } }));
+      return;
+    }
+    if (req.headers['api-key'] === 'limited-key') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'rate_limited', message: 'slow down' } }));
       return;
     }
     res.writeHead(200, { 'content-type': 'application/json' });

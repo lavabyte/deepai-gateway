@@ -225,6 +225,12 @@ function closeLocaleMenu() {
 }
 
 
+function signInPolicyKey() {
+  if (state.session?.allowlist) return t('signin.allowlist');
+  return state.session?.openSignups ? t('signin.anyAccount') : t('signin.closed');
+}
+
+
 function authErrorFromQuery() {
   const params = new URLSearchParams(location.search);
   const code = params.get('auth_error');
@@ -237,16 +243,23 @@ function authErrorFromQuery() {
     social_login_required: 'auth.social',
     social_check_failed: 'auth.socialCheck',
     not_allowed: 'auth.not_allowed',
-    busy: 'auth.busy',
   };
   return keys[code] ?? 'auth.generic';
+}
+
+function signedOutSession() {
+  return {
+    signedIn: false,
+    allowlist: state.session?.allowlist === true,
+    openSignups: state.session?.openSignups === true,
+  };
 }
 
 async function loadSession() {
   try {
     state.session = await api('/api/session');
   } catch (error) {
-    if (error.status === 401) state.session = { signedIn: false };
+    if (error.status === 401) state.session = signedOutSession();
     else throw error;
   }
   renderAccountBadge();
@@ -272,7 +285,7 @@ async function logOut() {
     toast(error.message, 'error');
     return;
   }
-  state.session = { signedIn: false };
+  state.session = signedOutSession();
   state.summary = null;
   state.keys = null;
   state.models = null;
@@ -349,7 +362,7 @@ async function render() {
   } catch (error) {
     if (renderId !== state.renderId) return;
     if (error.status === 401) {
-      state.session = { signedIn: false };
+      state.session = signedOutSession();
       renderAccountBadge();
       renderSignIn();
       return;
@@ -442,7 +455,7 @@ function renderSignIn() {
       ),
     ),
     h('div', { class: 'mt-3' }, submit),
-    h('div', { class: 'tiny muted mt-3', text: state.session?.allowlist ? t('signin.allowlist') : t('signin.anyAccount') }),
+    h('div', { class: 'tiny muted mt-3', text: signInPolicyKey() }),
   );
   clear(view);
   view.append(h('div', { class: 'signin-wrap' }, card));
@@ -992,7 +1005,7 @@ async function boot() {
     await loadSession();
   } catch (error) {
     toast(error.message, 'error');
-    state.session = { signedIn: false };
+    state.session = signedOutSession();
   }
   const params = new URLSearchParams(location.search);
   if (params.has('signed_in')) {

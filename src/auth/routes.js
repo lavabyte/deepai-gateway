@@ -16,6 +16,7 @@ const FLOW_TTL_MS = 5 * 60_000;
 const MAX_FLOWS = 64;
 const CALLBACK_PORT = 8787;
 const CALLBACK_PATH = '/callback';
+const MAX_FLOWS_PER_ADDRESS = 8;
 const LOGIN_COOKIE = 'dg_login';
 const MAX_CALLBACK_LENGTH = 8192;
 const RETRYABLE_CONNECT_CODES = new Set([
@@ -40,17 +41,44 @@ export function registerAuthRoutes(router, context) {
     for (const [state, flow] of flows) {
       if (flow.expiresAt <= now) flows.delete(state);
     }
-    if (flows.size >= MAX_FLOWS) return null;
+    const address = clientIp(req, config.trustProxy);
+    const existingState = requestCookie(req, loginCookieName(config));
+    if (existingState !== undefined) {
+      const existingFlow = flows.get(existingState);
+      if (existingFlow !== undefined && existingFlow.expiresAt > now && existingFlow.address === address) {
+        return {
+          url: existingFlow.url,
+          callbackUrl: existingFlow.callbackUrl,
+          expiresAt: existingFlow.expiresAt,
+          state: existingState,
+        };
+      }
+    }
+    const addressStates = [];
+    for (const [state, flow] of flows) {
+      if (flow.address === address) addressStates.push(state);
+    }
+    if (addressStates.length >= MAX_FLOWS_PER_ADDRESS) flows.delete(addressStates[0]);
+    if (flows.size >= MAX_FLOWS) {
+      const oldestState = flows.keys().next().value;
+      if (oldestState !== undefined) flows.delete(oldestState);
+    }
     const port = advertisedCallbackPort(Number(req.socket?.localPort) || config.port);
     const state = randomBytes(32).toString('hex');
     const expiresAt = now + FLOW_TTL_MS;
-    flows.set(state, { expiresAt });
     const url = new URL('/deepai_code/desktop_auth/', config.upstream.origin);
     url.searchParams.set('state', state);
     url.searchParams.set('port', String(port));
+    const callbackUrl = loopbackCallbackUrl(port);
+    flows.set(state, {
+      expiresAt,
+      address,
+      url: url.toString(),
+      callbackUrl,
+    });
     return {
       url: url.toString(),
-      callbackUrl: loopbackCallbackUrl(port),
+      callbackUrl,
       expiresAt,
       state,
     };
@@ -76,10 +104,17 @@ export function registerAuthRoutes(router, context) {
     return false;
   };
 
-  const redeem = async (rawInput, loginState) => {
+  const redeem = async (rawInput, loginState, address) => {
     const parsed = parseCallbackInput(rawInput);
     if (parsed === null) return { ok: false, code: 'invalid_callback', status: 400 };
     if (loginState !== undefined && loginState !== parsed.state) {
+      return { ok: false, code: 'expired', status: 400 };
+    }
+    const pending = flows.get(parsed.state);
+    if (pending === undefined || pending.expiresAt <= Date.now()) {
+      return { ok: false, code: 'expired', status: 400 };
+    }
+    if (loginState !== undefined && pending.address !== address) {
       return { ok: false, code: 'expired', status: 400 };
     }
     if (consumeFlow(parsed.state) === null) return { ok: false, code: 'expired', status: 400 };
@@ -113,14 +148,6 @@ export function registerAuthRoutes(router, context) {
     const asJson = wantsJson(req, url);
     if (!allowAttempt(req, res, asJson)) return;
     const flow = startFlow(req);
-    if (flow === null) {
-      if (asJson) {
-        errorJson(res, 503, 'sign_in_busy', 'Too many pending sign-ins. Try again in a few minutes.');
-      } else {
-        redirect(res, '/?auth_error=busy');
-      }
-      return;
-    }
     res.setHeader('Set-Cookie', loginCookieValue(config, flow.state));
     if (asJson) {
       json(res, 200, {
@@ -137,7 +164,11 @@ export function registerAuthRoutes(router, context) {
   const callback = async ({ req, res, url }) => {
     if (!allowAttempt(req, res, false)) return;
     const loginCookie = loginCookieName(config);
-    const result = await redeem(`?${url.searchParams.toString()}`, requestCookie(req, loginCookie) ?? '');
+    const result = await redeem(
+      `?${url.searchParams.toString()}`,
+      requestCookie(req, loginCookie) ?? '',
+      clientIp(req, config.trustProxy),
+    );
     if (!result.ok) {
       res.setHeader('Set-Cookie', clearCookieValue(config, loginCookie));
       redirect(res, `/?auth_error=${result.code}`);
@@ -175,8 +206,6 @@ export function registerAuthRoutes(router, context) {
 
   router.get('/login', start);
   router.get('/callback', callback);
-  router.get('/auth-callback', callback);
-  router.post('/login/complete', complete);
   router.post('/api/login/complete', complete);
 
   router.get('/api/session', async ({ req, res }) => {
@@ -192,6 +221,7 @@ export function registerAuthRoutes(router, context) {
       expiresAt: session?.expiresAt ?? null,
       callbackUrl: loopbackCallbackUrl(advertisedCallbackPort(Number(req.socket?.localPort) || config.port)),
       allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
+      openSignups: config.auth.openSignups,
       upstreamConfigured: config.upstream.keys.length > 0,
       baseUrl: config.publicUrl,
       version: config.version,
@@ -286,9 +316,11 @@ async function socialLoginStatus(fetchImpl, config, apiKey) {
       signal: AbortSignal.timeout(8_000),
     });
     const payload = await response.json().catch(() => null);
-    if (payload === null) return 'unavailable';
+    if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return 'unavailable';
     noteCheckIn(payload);
-    if (payload?.error?.code === 'social_login_required') return 'required';
+    if (payload.error !== undefined && payload.error !== null) {
+      return payload.error.code === 'social_login_required' ? 'required' : 'unavailable';
+    }
     return response.ok ? 'allowed' : 'unavailable';
   } catch {
     return 'unavailable';
@@ -372,6 +404,5 @@ function signInMessage(code) {
   if (code === 'expired') return 'The sign-in expired or was already used. Start again.';
   if (code === 'invalid_callback') return 'Paste the full callback address, including code and state.';
   if (code === 'rate_limited') return 'Too many sign-in attempts. Try again later.';
-  if (code === 'busy') return 'Too many pending sign-ins. Try again in a few minutes.';
   return 'DeepAI could not complete the sign-in. Try again.';
 }

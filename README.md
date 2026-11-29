@@ -45,7 +45,9 @@ Redis, Postgres, Docker requirement or reverse-proxy dependency.
 git clone https://github.com/lavabyte/deepai-gateway.git deepai-gateway
 cd deepai-gateway
 cp .env.example .env
-# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL
+# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL, then allow sign-in:
+#   AUTH_ALLOWED_EMAILS=you@example.com   (recommended)
+#   AUTH_OPEN_SIGNUPS=1                   (accept every eligible account)
 npm ci --omit=dev
 npm start
 ```
@@ -56,9 +58,22 @@ Open `PUBLIC_URL` in a browser, sign in, create a key, and call the API.
 `npm run dev` adds Node's file watcher. `npm test` starts a stub upstream and
 runs the integration suite on an ephemeral port.
 
+### Upgrading from 1.x
+
+The v1 database is migrated in place. Old Google and Apple identities, keys
+and sessions stay in the database, but the new DeepAI sign-in creates a
+separate account keyed by the DeepAI name. Export or rotate any keys you still
+need before upgrading; old keys remain stored but are no longer shown in the
+dashboard, and their access follows the policy below.
+
+Sign-ups are closed by default. If the old deployment intentionally accepted
+every account, set `AUTH_OPEN_SIGNUPS=1`; otherwise existing accounts and
+their keys are denied until you add them to an allowlist.
+
 ## Configuration
 
-Every setting is optional except `DEEPAI_API_KEYS`.
+Every setting is optional except `DEEPAI_API_KEYS`, but dashboard sign-in
+stays closed until you set `AUTH_OPEN_SIGNUPS=1` or configure an allowlist.
 See [`.env.example`](.env.example) for the complete list. The important ones:
 
 | Variable | Default | Purpose |
@@ -67,6 +82,7 @@ See [`.env.example`](.env.example) for the complete list. The important ones:
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | Listener. Use `127.0.0.1` behind a reverse proxy. |
 | `DEEPAI_API_KEYS` | empty | Comma/space/newline separated upstream keys. |
 | `DEEPAI_ORIGIN` | `https://api.deepai.org` | Compatible upstream. Leave default for DeepAI. |
+| `AUTH_OPEN_SIGNUPS` | `0` | Set to `1` to accept every eligible DeepAI account. |
 | `AUTH_ALLOWED_EMAILS` | empty | Exact DeepAI account names allowed to sign in. |
 | `AUTH_ALLOWED_DOMAINS` | empty | Domains allowed to sign in, without `@`. |
 | `MAX_KEYS` | `5` | Keys per user. Expired keys still count until deleted. |
@@ -77,11 +93,12 @@ See [`.env.example`](.env.example) for the complete list. The important ones:
 
 Access rules:
 
-1. Every eligible DeepAI account is accepted when both allowlists are empty.
+1. Sign-in is closed by default. Set `AUTH_OPEN_SIGNUPS=1` to accept every
+   eligible DeepAI account, or configure at least one allowlist.
 2. With an allowlist set, the DeepAI account name must match
    `AUTH_ALLOWED_EMAILS`, or its domain must match `AUTH_ALLOWED_DOMAINS`.
 3. The exchange must return a usable DeepAI account and pass DeepAI's social
-   login check.
+   login check. Any other DeepAI error fails closed.
 
 Changing the allowlist does not delete existing accounts, but every session
 and API call re-checks it immediately.
@@ -97,19 +114,22 @@ offers Google and Apple sign-in.
 2. Authenticate with the Google or Apple account you use for DeepAI Code.
    DeepAI redirects to `http://127.0.0.1:<port>/callback?code=...&state=...`.
 3. When the dashboard itself is opened at that exact loopback origin
-   (`http://127.0.0.1:<port>`), the callback signs it in automatically.
-   Otherwise, copy the full callback address from the address bar and paste
-   it into the dashboard. This is always required behind a proxy, and when
-   the dashboard is opened as `localhost`, which is a different cookie host.
+   (`http://127.0.0.1:<port>`) from the same source address, the callback
+   signs it in automatically. Otherwise, copy the full callback address from
+   the address bar and paste it into the dashboard. This is always required
+   behind a proxy, and when the dashboard is opened as `localhost`, which is
+   a different cookie host.
 
 Each callback is one-shot and expires after five minutes. The gateway keeps at
-most 64 pending flows in memory. The exchanged DeepAI key is used once to
-verify the account and is never stored; the gateway keeps only the public
-account name and its own API keys.
+most 64 pending flows in memory, at most eight per source address, and evicts
+the oldest when full. The exchanged DeepAI key is used once to verify the
+account and is never stored; the gateway keeps only the public account name
+and its own API keys.
 
 The callback port is the gateway's listening port when it is between 1024 and
 65535. Privileged or out-of-range ports fall back to `8787`, so keep that port
-reachable when you bind to a privileged port.
+reachable when you bind to a privileged port. A direct callback over plain
+HTTP is only appropriate on a trusted local host; use TLS in production.
 
 ## API usage
 
@@ -260,14 +280,18 @@ the file is created owner-only (`0600`).
   `SameSite=Lax`, and `Secure` when TLS is configured.
 - DeepAI sign-in uses a 256-bit random state, a five-minute one-shot callback
   and a bounded in-memory flow table. A direct callback must also present the
-  `HttpOnly` cookie set when the flow started, so another browser cannot
-  install a session. The exchanged upstream key is used only for the account
-  check and is discarded.
-- The account allowlist compares the DeepAI account name (usually an e-mail).
-  It is an access filter, not independent proof that the account owns the
-  domain; prefer exact names for strict deployments.
-- If DeepAI cannot confirm that the account uses Google or Apple, sign-in is
-  refused instead of silently bypassing the social-login rule.
+  `HttpOnly` cookie set when the flow started and come from the same source
+  address. The pasted callback is intentionally portable, so only paste an
+  address you created yourself; it signs you into the account that generated
+  it. The exchanged upstream key is used only for the account check and is
+  discarded.
+- The account allowlist compares the DeepAI account name (usually an e-mail),
+  lowercasing ASCII only so Unicode lookalikes do not match. It is an access
+  filter, not independent proof that the account owns the domain; prefer exact
+  names for strict deployments.
+- If DeepAI cannot confirm that the account uses Google or Apple, or returns
+  any other error during that check, sign-in is refused instead of silently
+  bypassing the social-login rule.
 - Request bodies are size-limited and must arrive within 15 seconds; compressed
   bodies are refused, and upstream reads, streams and tool-call buffers are
   bounded. Upload slots are separate from completion slots.
@@ -309,8 +333,7 @@ test/                    integration suite with a stub upstream
   means the pasted address is incomplete; `exchange_failed` means DeepAI
   refused the code; `social_login_required` means the DeepAI account has no
   Google or Apple login; `social_check_failed` means DeepAI could not confirm
-  that login; `not_allowed` means the allowlist rejected it; `busy` means too
-  many sign-ins are pending.
+  that login; `not_allowed` means access is closed or the allowlist rejected it.
 - **401 from the API**: the key is wrong, expired, deleted, or its owner is no
   longer allowed by the current allowlist.
 - **429 `quota_exceeded`**: the key reached its request/token limit for its

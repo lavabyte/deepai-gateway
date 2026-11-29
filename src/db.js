@@ -68,7 +68,10 @@ export function openDatabase(file) {
     );
   }
   if (current < 1) {
-    const existing = stmt(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta'").get();
+    const existing = stmt(
+      db,
+      "SELECT name FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') AND name != 'meta'",
+    ).get();
     if (existing !== undefined) {
       db.close();
       throw new Error('database has tables but no schema version. Point DATABASE at a fresh file.');
@@ -77,7 +80,6 @@ export function openDatabase(file) {
   } else if (current === 1) {
     migrateVersionOne(db);
   }
-  if (current >= 1 && current < SCHEMA_VERSION) writeSchemaVersion(db);
   if (!memory) restrict(file);
   return db;
 }
@@ -207,6 +209,10 @@ function migrateVersionOne(db) {
       CREATE INDEX users_email ON users (email);
       DROP TABLE IF EXISTS oauth_state;
     `);
+    const violation = stmt(db, 'PRAGMA foreign_key_check').get();
+    if (violation !== undefined) {
+      throw new Error(`database migration left a foreign key violation in ${violation.table}`);
+    }
     writeSchemaVersion(db);
     db.exec('COMMIT');
   } catch (error) {
