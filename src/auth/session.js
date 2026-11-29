@@ -1,9 +1,9 @@
 import { randomToken, sha256 } from '../util.js';
 import { stmt } from '../db.js';
+import { requestCookie } from '../http/cookie.js';
 
 export const SESSION_COOKIE = 'dg_session';
 export const SECURE_SESSION_COOKIE = '__Host-dg_session';
-export const OAUTH_COOKIE = 'dg_oauth';
 
 export function sessionCookieName(secure) {
   return secure === true ? SECURE_SESSION_COOKIE : SESSION_COOKIE;
@@ -13,8 +13,6 @@ export function publicUser(row) {
   return {
     id: row.id,
     email: row.email,
-    email_verified: row.email_verified === 1,
-    name: row.name,
     provider: row.provider,
     created_at: row.created_at,
     last_seen_at: row.last_seen_at,
@@ -56,20 +54,7 @@ export function destroySession(db, token) {
 }
 
 export function sessionFromRequest(db, req, now = Date.now(), cookieName = SESSION_COOKIE) {
-  const header = req.headers.cookie;
-  if (typeof header !== 'string' || header === '') return null;
-  let token;
-  for (const part of header.split(';')) {
-    const index = part.indexOf('=');
-    if (index < 0) continue;
-    if (part.slice(0, index).trim() !== cookieName) continue;
-    try {
-      token = decodeURIComponent(part.slice(index + 1).trim());
-    } catch {
-      token = part.slice(index + 1).trim();
-    }
-    break;
-  }
+  const token = requestCookie(req, cookieName);
   if (token === undefined) return null;
   return resolveSession(db, token, now);
 }

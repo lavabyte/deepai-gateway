@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 const statements = new WeakMap();
 
@@ -54,19 +54,30 @@ export function openDatabase(file) {
   db.exec('PRAGMA wal_autocheckpoint = 1000');
 
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  const current = Number(stmt(db, 'SELECT value FROM meta WHERE key = ?').get('schema_version')?.value ?? 0);
+  const storedVersion = stmt(db, 'SELECT value FROM meta WHERE key = ?').get('schema_version')?.value;
+  const current = storedVersion === undefined ? 0 : Number(storedVersion);
+  if (!Number.isInteger(current) || current < 0) {
+    db.close();
+    throw new Error(`database schema version is invalid: ${storedVersion}`);
+  }
   if (current > SCHEMA_VERSION) {
     db.close();
     throw new Error(
       `database schema is v${current}, this build understands v${SCHEMA_VERSION}. `
-      + 'This gateway stores a fresh, different schema; point DATABASE at a new file or restore a backup.',
+      + 'Use a matching release or point DATABASE at a fresh file.',
     );
   }
   if (current < 1) {
-    createSchema(db);
-    stmt(db, 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
-      .run('schema_version', String(SCHEMA_VERSION));
+    const existing = stmt(db, "SELECT name FROM sqlite_master WHERE type = 'table' AND name != 'meta'").get();
+    if (existing !== undefined) {
+      db.close();
+      throw new Error('database has tables but no schema version. Point DATABASE at a fresh file.');
+    }
+    createInitialSchema(db);
+  } else if (current === 1) {
+    migrateVersionOne(db);
   }
+  if (current >= 1 && current < SCHEMA_VERSION) writeSchemaVersion(db);
   if (!memory) restrict(file);
   return db;
 }
@@ -80,15 +91,33 @@ function restrict(file) {
   }
 }
 
+function writeSchemaVersion(db) {
+  stmt(db, 'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
+    .run('schema_version', String(SCHEMA_VERSION));
+}
+
+function createInitialSchema(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    createSchema(db);
+    writeSchemaVersion(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+    }
+    throw error;
+  }
+}
+
 function createSchema(db) {
   db.exec(`
     CREATE TABLE users (
       id             INTEGER PRIMARY KEY AUTOINCREMENT,
-      provider       TEXT NOT NULL CHECK (provider IN ('google', 'apple')),
+      provider       TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32),
       subject        TEXT NOT NULL,
       email          TEXT NOT NULL,
-      email_verified INTEGER NOT NULL DEFAULT 1,
-      name           TEXT,
       created_at     INTEGER NOT NULL,
       last_seen_at   INTEGER NOT NULL,
       UNIQUE (provider, subject)
@@ -152,17 +181,43 @@ function createSchema(db) {
     CREATE INDEX usage_user_time ON usage (user_id, created_at);
     CREATE INDEX usage_key_time ON usage (key_id, created_at);
     CREATE INDEX usage_time ON usage (created_at);
-
-    CREATE TABLE oauth_state (
-      state_hash TEXT PRIMARY KEY,
-      provider   TEXT NOT NULL CHECK (provider IN ('google', 'apple')),
-      verifier   TEXT,
-      nonce      TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    );
-
-    CREATE INDEX oauth_state_time ON oauth_state (created_at);
   `);
+}
+
+function migrateVersionOne(db) {
+  db.exec('PRAGMA foreign_keys = OFF');
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.exec(`
+      CREATE TABLE users_v2 (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        provider       TEXT NOT NULL CHECK (length(provider) BETWEEN 1 AND 32),
+        subject        TEXT NOT NULL,
+        email          TEXT NOT NULL,
+        created_at     INTEGER NOT NULL,
+        last_seen_at   INTEGER NOT NULL,
+        UNIQUE (provider, subject)
+      );
+
+      INSERT INTO users_v2 (id, provider, subject, email, created_at, last_seen_at)
+        SELECT id, provider, subject, email, created_at, last_seen_at FROM users;
+
+      DROP TABLE users;
+      ALTER TABLE users_v2 RENAME TO users;
+      CREATE INDEX users_email ON users (email);
+      DROP TABLE IF EXISTS oauth_state;
+    `);
+    writeSchemaVersion(db);
+    db.exec('COMMIT');
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+    }
+    throw error;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON');
+  }
 }
 
 export function getMeta(db, key) {
@@ -176,8 +231,7 @@ export function setMeta(db, key, value) {
 
 export function pruneExpired(db, now = Date.now()) {
   const sessions = stmt(db, 'DELETE FROM sessions WHERE expires_at <= ?').run(now).changes;
-  const states = stmt(db, 'DELETE FROM oauth_state WHERE created_at <= ?').run(now - 15 * 60_000).changes;
-  return { sessions: Number(sessions), states: Number(states) };
+  return { sessions: Number(sessions) };
 }
 
 export function pruneUsage(db, days, maxRows = 0, now = Date.now()) {

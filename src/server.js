@@ -216,8 +216,8 @@ function maintain() {
     const expired = pruneExpired(db);
     const removed = pruneUsage(db, config.retention.usageDays, config.retention.usageMaxRows);
     optimize(db);
-    if (expired.sessions > 0 || expired.states > 0 || removed > 0) {
-      logger.debug(`maintenance: ${expired.sessions} sessions, ${expired.states} oauth states, ${removed} usage rows`);
+    if (expired.sessions > 0 || removed > 0) {
+      logger.debug(`maintenance: ${expired.sessions} sessions, ${removed} usage rows`);
     }
   } catch (error) {
     logger.warn(`maintenance failed: ${error.message}`);
@@ -233,7 +233,7 @@ const boot = describeConfig(config);
 logger.info(`DeepAI Gateway ${config.version}`);
 logger.info(`listening on ${boot.listen}, public URL ${boot.publicUrl}`);
 logger.info(`database ${boot.database}`);
-logger.info(`upstream keys ${boot.upstreamKeys}, providers ${boot.providers.join(', ') || 'none'}`);
+logger.info(`upstream keys ${boot.upstreamKeys}, dashboard sign-in DeepAI callback, allowlist ${boot.allowlist ? 'on' : 'off'}`);
 
 server.listen(config.port, config.host, () => {
   logger.info('ready');

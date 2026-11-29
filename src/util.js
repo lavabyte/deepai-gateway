@@ -1,6 +1,6 @@
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
-export function base64url(buffer) {
+function base64url(buffer) {
   return Buffer.from(buffer).toString('base64url');
 }
 
@@ -16,12 +16,6 @@ export function sha256(value) {
   return createHash('sha256').update(String(value), 'utf8').digest('hex');
 }
 
-export function safeEqual(left, right) {
-  const leftDigest = createHash('sha256').update(String(left), 'utf8').digest();
-  const rightDigest = createHash('sha256').update(String(right), 'utf8').digest();
-  return timingSafeEqual(leftDigest, rightDigest);
-}
-
 export function escapeHtml(value) {
   return String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -29,38 +23,6 @@ export function escapeHtml(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-export function parseCookies(header) {
-  const cookies = Object.create(null);
-  if (typeof header !== 'string' || header === '') return cookies;
-  for (const cookiePart of header.split(';')) {
-    const separatorIndex = cookiePart.indexOf('=');
-    if (separatorIndex < 0) continue;
-    const name = cookiePart.slice(0, separatorIndex).trim();
-    if (name === '') continue;
-    const value = cookiePart.slice(separatorIndex + 1).trim();
-    try {
-      cookies[name] = decodeURIComponent(value);
-    } catch {
-      cookies[name] = value;
-    }
-  }
-  return cookies;
-}
-
-export function cookie(name, value, options = {}) {
-  const parts = [`${name}=${encodeURIComponent(value)}`];
-  if (options.maxAge !== undefined) parts.push(`Max-Age=${Math.trunc(options.maxAge)}`);
-  parts.push(`Path=${options.path ?? '/'}`);
-  if (options.httpOnly !== false) parts.push('HttpOnly');
-  if (options.secure === true) parts.push('Secure');
-  parts.push(`SameSite=${options.sameSite ?? 'Lax'}`);
-  return parts.join('; ');
-}
-
-export function expiredCookie(name, options = {}) {
-  return cookie(name, '', { ...options, maxAge: 0 });
 }
 
 export function isPlainObject(value) {

@@ -231,15 +231,13 @@ function authErrorFromQuery() {
   if (!code) return null;
   const keys = {
     rate_limited: 'auth.rate_limited',
-    state_mismatch: 'auth.state',
-    state_expired: 'auth.state',
-    access_denied: 'auth.provider',
-    missing_code: 'auth.provider',
-    provider_failed: 'auth.provider',
-    provider_unavailable: 'auth.unavailable',
+    expired: 'auth.state',
+    invalid_callback: 'auth.invalid',
+    exchange_failed: 'auth.exchange',
+    social_login_required: 'auth.social',
+    social_check_failed: 'auth.socialCheck',
     not_allowed: 'auth.not_allowed',
-    email_unverified: 'auth.email_unverified',
-    email_missing: 'auth.email_missing',
+    busy: 'auth.busy',
   };
   return keys[code] ?? 'auth.generic';
 }
@@ -363,27 +361,88 @@ async function render() {
 
 
 function renderSignIn() {
-  const providers = state.session?.providers ?? {};
-  const available = providers.google === true || providers.apple === true;
+  const callbackUrl = state.session?.callbackUrl ?? 'http://127.0.0.1:8787/callback';
   const errorKey = authErrorFromQuery();
+  const input = h('input', {
+    class: 'input input--url',
+    type: 'text',
+    id: 'login-callback',
+    autocomplete: 'off',
+    spellcheck: false,
+    placeholder: `${callbackUrl}?code=...&state=...`,
+  });
+  const submit = h('button', {
+    class: 'btn btn--primary btn--wide',
+    type: 'button',
+    text: t('signin.loginToGateway'),
+  });
+
+  const signIn = async () => {
+    if (submit.disabled) return;
+    if (input.value.trim() === '') {
+      toast(t('signin.pasteTheAddress'), 'error');
+      input.focus();
+      return;
+    }
+    submit.disabled = true;
+    submit.textContent = t('signin.signingIn');
+    try {
+      await api('/api/login/complete', { method: 'POST', body: { url: input.value } });
+      await loadSession();
+      toast(t('signin.signedIn'));
+      await render();
+    } catch (error) {
+      const key = {
+        social_login_required: 'auth.social',
+        not_allowed: 'auth.not_allowed',
+        expired: 'auth.state',
+        invalid_callback: 'auth.invalid',
+        exchange_failed: 'auth.exchange',
+        social_check_failed: 'auth.socialCheck',
+        rate_limited: 'auth.rate_limited',
+      }[error.code];
+      toast(key === undefined ? error.message : t(key), 'error');
+      submit.disabled = false;
+      submit.textContent = t('signin.loginToGateway');
+    }
+  };
+
+  submit.addEventListener('click', signIn);
+  input.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') signIn();
+  });
+
   const card = h('div', { class: 'card signin-card' },
     h('div', { class: 'eyebrow', text: 'DeepAI Gateway' }),
     h('h1', { class: 'page__title mt-2', text: t('signin.title') }),
     h('p', { class: 'page__sub', text: t('signin.subtitle') }),
     errorKey === null ? null : h('div', { class: 'note note--error mt-3', text: t(errorKey) }),
-    h('div', { class: 'stack mt-3' },
-      providers.google === true
-        ? h('a', { class: 'btn btn--primary btn--wide', href: '/auth/google', text: t('signin.google') })
-        : h('button', { class: 'btn btn--primary btn--wide', type: 'button', disabled: true, text: t('signin.google') }),
-      providers.apple === true
-        ? h('a', { class: 'btn btn--secondary btn--wide', href: '/auth/apple', text: t('signin.apple') })
-        : h('button', { class: 'btn btn--secondary btn--wide', type: 'button', disabled: true, text: t('signin.apple') }),
+    h('div', { class: 'note note--info mt-3', text: t('signin.socialOnly') }),
+    h('div', { class: 'note note--attention mt-3' },
+      h('ol', { class: 'step__list' },
+        h('li', { text: t('signin.stepAuthenticate') }),
+        h('li', { text: t('signin.stepCopy') }),
+        h('li', { text: t('signin.stepPaste') }),
+      ),
     ),
-    available ? null : h('div', { class: 'note note--warning mt-3' },
-      h('strong', { text: t('signin.noProviders') }),
-      h('div', { class: 'mt-2', text: t('signin.noProvidersHint') }),
+    h('a', {
+      class: 'btn btn--primary btn--wide mt-3',
+      href: '/login',
+      target: '_blank',
+      rel: 'noopener noreferrer',
+      text: t('signin.getUrl'),
+    }),
+    h('div', { class: 'field mt-3' },
+      h('label', { class: 'field__label', for: 'login-callback', text: t('signin.callbackLabel') }),
+      input,
+      h('div', { class: 'field__hint' },
+        t('signin.callbackHint'),
+        ' ',
+        h('code', { text: callbackUrl }),
+      ),
     ),
-    h('div', { class: 'tiny muted mt-3', text: state.session?.allowlist ? t('signin.allowlist') : t('signin.openSignups') }),
+    h('div', { class: 'mt-3' }, submit),
+    h('div', { class: 'tiny muted mt-3', text: state.session?.allowlist ? t('signin.allowlist') : t('signin.anyAccount') }),
   );
   clear(view);
   view.append(h('div', { class: 'signin-wrap' }, card));
@@ -501,7 +560,7 @@ function renderOverview() {
   const account = section(t('account.title'), null,
     h('div', { class: 'stack mt-2' },
       accountRow(t('account.email'), data.account.email),
-      accountRow(t('account.provider'), data.account.provider === 'google' ? 'Google' : 'Apple'),
+      accountRow(t('account.provider'), data.account.provider === 'deepai' ? 'DeepAI' : data.account.provider),
       accountRow(t('account.memberSince'), formatDateOnly(data.account.created_at)),
       accountRow(t('account.lastSeen'), formatDateTime(data.account.last_seen_at)),
       accountRow(t('account.keys'), t('account.keysValue', { count: data.keys.count, max: data.keys.max })),

@@ -1,144 +1,197 @@
-import { emailAllowed } from '../config.js';
+import { randomBytes } from 'node:crypto';
+import { accountAllowed } from '../config.js';
 import { stmt, transaction } from '../db.js';
-import { clientIp, cookie, expiredCookie, parseCookies, safeEqual } from '../util.js';
+import { clientIp, sha256 } from '../util.js';
 import {
-  authorizationUrl, consumeAttempt, exchangeCode, newFlowSecrets, newState, redirectUri, storeAttempt,
-} from './oauth.js';
-import {
-  OAUTH_COOKIE, createSession, destroySession, sessionCookieName, sessionFromRequest, publicUser,
+  createSession, destroySession, publicUser, sessionCookieName, sessionFromRequest,
 } from './session.js';
 import { errorJson, json, redirect } from '../http/respond.js';
-import { readForm } from '../http/body.js';
+import { readJson } from '../http/body.js';
+import { requestCookie } from '../http/cookie.js';
 import { isCrossOrigin } from '../http/origin.js';
 import { RateLimiter } from '../http/limiter.js';
+import { codeHeaders, noteCheckIn } from '../upstream/identity.js';
 
-const STATE_TTL_SECONDS = 600;
+const FLOW_TTL_MS = 5 * 60_000;
+const MAX_FLOWS = 64;
+const CALLBACK_PORT = 8787;
+const CALLBACK_PATH = '/callback';
+const LOGIN_COOKIE = 'dg_login';
+const MAX_CALLBACK_LENGTH = 8192;
+const RETRYABLE_CONNECT_CODES = new Set([
+  'EAI_AGAIN',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'ECONNREFUSED',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+]);
 
 export function registerAuthRoutes(router, context) {
   const { config, db, logger } = context;
+  const fetchImpl = context.fetchImpl ?? globalThis.fetch;
+  const flows = new Map();
   const limiter = new RateLimiter({
     limit: config.auth.loginAttempts,
     windowMs: config.auth.loginWindowMs,
   });
-  const fetchImpl = context.fetchImpl ?? globalThis.fetch;
 
-  const allowAttempt = (req, res, provider) => {
-    const ip = clientIp(req, config.trustProxy);
-    const result = limiter.hit(`${ip}:${provider}`);
+  const startFlow = (req) => {
+    const now = Date.now();
+    for (const [state, flow] of flows) {
+      if (flow.expiresAt <= now) flows.delete(state);
+    }
+    if (flows.size >= MAX_FLOWS) return null;
+    const port = advertisedCallbackPort(Number(req.socket?.localPort) || config.port);
+    const state = randomBytes(32).toString('hex');
+    const expiresAt = now + FLOW_TTL_MS;
+    flows.set(state, { expiresAt });
+    const url = new URL('/deepai_code/desktop_auth/', config.upstream.origin);
+    url.searchParams.set('state', state);
+    url.searchParams.set('port', String(port));
+    return {
+      url: url.toString(),
+      callbackUrl: loopbackCallbackUrl(port),
+      expiresAt,
+      state,
+    };
+  };
+
+  const consumeFlow = (state) => {
+    if (typeof state !== 'string' || state.length < 32 || state.length > 128) return null;
+    const flow = flows.get(state);
+    if (flow === undefined) return null;
+    flows.delete(state);
+    return flow.expiresAt > Date.now() ? flow : null;
+  };
+
+  const allowAttempt = (req, res, asJson) => {
+    const result = limiter.hit(clientIp(req, config.trustProxy));
     if (result.allowed) return true;
     res.setHeader('Retry-After', String(result.retryAfter));
-    redirect(res, '/?auth_error=rate_limited');
+    if (asJson) {
+      errorJson(res, 429, 'rate_limited', 'Too many sign-in attempts. Try again later.');
+    } else {
+      redirect(res, '/?auth_error=rate_limited');
+    }
     return false;
   };
 
-  const start = (provider) => async ({ req, res }) => {
-    if (!allowAttempt(req, res, provider)) return;
-    if (config.auth.providers[provider] !== true) {
-      redirect(res, '/?auth_error=provider_unavailable');
+  const redeem = async (rawInput, loginState) => {
+    const parsed = parseCallbackInput(rawInput);
+    if (parsed === null) return { ok: false, code: 'invalid_callback', status: 400 };
+    if (loginState !== undefined && loginState !== parsed.state) {
+      return { ok: false, code: 'expired', status: 400 };
+    }
+    if (consumeFlow(parsed.state) === null) return { ok: false, code: 'expired', status: 400 };
+    let exchange;
+    try {
+      exchange = await exchangeCode(fetchImpl, config.upstream.origin, parsed.code);
+    } catch (error) {
+      logger.warn(`DeepAI sign-in exchange failed: ${error.message}`);
+      return { ok: false, code: 'exchange_failed', status: 502 };
+    }
+    const username = cleanUsername(exchange.username) || usernameForKey(exchange.apiKey);
+    if (!accountAllowed(config, username)) {
+      logger.warn('DeepAI sign-in rejected by the account allowlist');
+      return { ok: false, code: 'not_allowed', status: 403 };
+    }
+    const socialStatus = await socialLoginStatus(fetchImpl, config, exchange.apiKey);
+    if (socialStatus === 'required') {
+      logger.warn('DeepAI sign-in requires a social account');
+      return { ok: false, code: 'social_login_required', status: 403 };
+    }
+    if (socialStatus === 'unavailable') {
+      logger.warn('DeepAI sign-in could not verify the social account');
+      return { ok: false, code: 'social_check_failed', status: 503 };
+    }
+    const user = upsertUser(db, username);
+    const session = createSession(db, user.id, config.auth.sessionTtlMs);
+    return { ok: true, user, session };
+  };
+
+  const start = async ({ req, res, url }) => {
+    const asJson = wantsJson(req, url);
+    if (!allowAttempt(req, res, asJson)) return;
+    const flow = startFlow(req);
+    if (flow === null) {
+      if (asJson) {
+        errorJson(res, 503, 'sign_in_busy', 'Too many pending sign-ins. Try again in a few minutes.');
+      } else {
+        redirect(res, '/?auth_error=busy');
+      }
       return;
     }
-    const withPkce = provider === 'google';
-    const { state, hash } = newState();
-    const { nonce, verifier, challenge } = newFlowSecrets(withPkce);
-    storeAttempt(db, { stateHash: hash, provider, verifier, nonce });
-    res.setHeader('Set-Cookie', cookie(OAUTH_COOKIE, state, {
-      maxAge: STATE_TTL_SECONDS,
-      secure: config.cookieSecure,
-      sameSite: config.cookieSecure ? 'None' : 'Lax',
-    }));
-    redirect(res, authorizationUrl(provider, config, {
-      state,
-      nonce,
-      verifier,
-      challenge,
-      redirectUri: redirectUri(config, provider),
-    }), 302);
+    res.setHeader('Set-Cookie', loginCookieValue(config, flow.state));
+    if (asJson) {
+      json(res, 200, {
+        ok: true,
+        url: flow.url,
+        callbackUrl: flow.callbackUrl,
+        expiresAt: flow.expiresAt,
+      });
+      return;
+    }
+    redirect(res, flow.url, 302);
   };
 
-  const finish = (provider, params, req, res, appleForm) => {
-    const ip = clientIp(req, config.trustProxy);
-    const budget = limiter.hit(`${ip}:${provider}:callback`);
-    if (!budget.allowed) {
-      res.setHeader('Retry-After', String(budget.retryAfter));
-      return finishRedirect(res, config, 'rate_limited');
+  const callback = async ({ req, res, url }) => {
+    if (!allowAttempt(req, res, false)) return;
+    const loginCookie = loginCookieName(config);
+    const result = await redeem(`?${url.searchParams.toString()}`, requestCookie(req, loginCookie) ?? '');
+    if (!result.ok) {
+      res.setHeader('Set-Cookie', clearCookieValue(config, loginCookie));
+      redirect(res, `/?auth_error=${result.code}`);
+      return;
     }
-    const state = params.get('state');
-    const stateCookie = parseCookies(req.headers.cookie)[OAUTH_COOKIE];
-    if (typeof state !== 'string' || typeof stateCookie !== 'string' || !safeEqual(state, stateCookie)) {
-      return finishRedirect(res, config, 'state_mismatch');
-    }
-    const attempt = consumeAttempt(db, state, provider);
-    if (attempt === null) return finishRedirect(res, config, 'state_expired');
-    if (typeof params.get('error') === 'string') return finishRedirect(res, config, 'access_denied');
-    const code = params.get('code');
-    if (typeof code !== 'string' || code === '') return finishRedirect(res, config, 'missing_code');
-
-    const profileName = appleForm === true ? appleName(params.get('user')) : null;
-
-    exchangeCode(provider, config, {
-      code,
-      verifier: attempt.verifier,
-      redirectUri: redirectUri(config, provider),
-      nonce: attempt.nonce,
-      fetchImpl,
-    }).then((profile) => {
-      if (profileName !== null) profile.name = profileName;
-      const existing = stmt(db, 'SELECT * FROM users WHERE provider = ? AND subject = ?')
-        .get(provider, profile.subject);
-      if (profile.email === '') {
-        if (existing === undefined || existing.email === '') {
-          return finishRedirect(res, config, 'email_missing');
-        }
-        profile = {
-          ...profile,
-          email: existing.email,
-          emailVerified: existing.email_verified === 1,
-          name: profile.name ?? existing.name,
-        };
-      }
-      if (!emailAllowed(config, profile.email, profile.emailVerified)) {
-        logger.warn(`sign-in rejected by the allowlist (${provider})`);
-        return finishRedirect(res, config, 'not_allowed');
-      }
-      const user = upsertUser(db, provider, profile);
-      const session = createSession(db, user.id, config.auth.sessionTtlMs);
-      res.setHeader('Set-Cookie', [
-        sessionCookieValue(config, session.token, config.auth.sessionTtlMs),
-        expiredCookie(OAUTH_COOKIE, { secure: config.cookieSecure, sameSite: config.cookieSecure ? 'None' : 'Lax' }),
-      ]);
-      logger.info(`signed in via ${provider}`);
-      redirect(res, '/?signed_in=1');
-    }).catch((error) => {
-      logger.warn(`sign-in failed (${provider}): ${error.message}`);
-      finishRedirect(res, config, 'provider_failed');
-    });
+    res.setHeader('Set-Cookie', [
+      sessionCookieValue(config, result.session.token, config.auth.sessionTtlMs),
+      clearCookieValue(config, loginCookie),
+    ]);
+    logger.info('signed in with DeepAI');
+    redirect(res, '/?signed_in=1');
   };
 
-  router.get('/auth/google', start('google'));
-  router.get('/auth/google/callback', async ({ req, res, url }) => {
-    finish('google', url.searchParams, req, res, false);
-  });
-  router.get('/auth/apple', start('apple'));
-  router.post('/auth/apple/callback', async ({ req, res }) => {
-    const form = await readForm(req, 64 * 1024);
-    finish('apple', new URLSearchParams(form), req, res, true);
-  });
+  const complete = async ({ req, res }) => {
+    if (isCrossOrigin(req, config)) {
+      errorJson(res, 403, 'cross_origin', 'Cross-origin requests are not accepted.');
+      return;
+    }
+    if (!allowAttempt(req, res, true)) return;
+    const loginCookie = loginCookieName(config);
+    const body = await readJson(req, 16 * 1024);
+    const result = await redeem(typeof body.url === 'string' ? body.url : '');
+    if (!result.ok) {
+      res.setHeader('Set-Cookie', clearCookieValue(config, loginCookie));
+      errorJson(res, result.status, result.code, signInMessage(result.code));
+      return;
+    }
+    res.setHeader('Set-Cookie', [
+      sessionCookieValue(config, result.session.token, config.auth.sessionTtlMs),
+      clearCookieValue(config, loginCookie),
+    ]);
+    logger.info('signed in with a pasted DeepAI callback');
+    json(res, 200, { ok: true, user: publicUser(result.user) });
+  };
+
+  router.get('/login', start);
+  router.get('/callback', callback);
+  router.get('/auth-callback', callback);
+  router.post('/login/complete', complete);
+  router.post('/api/login/complete', complete);
 
   router.get('/api/session', async ({ req, res }) => {
     let session = sessionFromRequest(db, req, Date.now(), sessionCookieName(config.cookieSecure));
-    if (session !== null && !emailAllowed(config, session.user.email, session.user.email_verified)) {
+    if (session !== null && !accountAllowed(config, session.user.email)) {
       destroySession(db, session.token);
-      res.setHeader('Set-Cookie', clearCookieValue(config));
+      res.setHeader('Set-Cookie', clearSessionCookieValue(config));
       session = null;
     }
-    const allowlist = config.auth.allowedEmails.size > 0 || config.auth.allowedDomains.size > 0;
     json(res, 200, {
       signedIn: session !== null,
       user: session === null ? null : session.user,
       expiresAt: session?.expiresAt ?? null,
-      providers: { google: config.auth.providers.google, apple: config.auth.providers.apple },
-      openSignups: config.auth.openSignups,
-      allowlist,
+      callbackUrl: loopbackCallbackUrl(advertisedCallbackPort(Number(req.socket?.localPort) || config.port)),
+      allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
       upstreamConfigured: config.upstream.keys.length > 0,
       baseUrl: config.publicUrl,
       version: config.version,
@@ -152,61 +205,173 @@ export function registerAuthRoutes(router, context) {
     }
     const session = sessionFromRequest(db, req, Date.now(), sessionCookieName(config.cookieSecure));
     if (session !== null) destroySession(db, session.token);
-    res.setHeader('Set-Cookie', clearCookieValue(config));
+    res.setHeader('Set-Cookie', clearSessionCookieValue(config));
     json(res, 200, { ok: true });
   });
 }
 
-function sessionCookieValue(config, token, ttlMs) {
-  const parts = [`${sessionCookieName(config.cookieSecure)}=${encodeURIComponent(token)}`, `Max-Age=${Math.floor(ttlMs / 1000)}`, 'Path=/', 'HttpOnly', 'SameSite=Lax'];
-  if (config.cookieSecure) parts.push('Secure');
-  return parts.join('; ');
-}
-
-function clearCookieValue(config) {
-  const parts = [`${sessionCookieName(config.cookieSecure)}=`, 'Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax'];
-  if (config.cookieSecure) parts.push('Secure');
-  if (!config.cookieSecure) return parts.join('; ');
-  const legacy = ['dg_session=', 'Max-Age=0', 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure'];
-  return [parts.join('; '), legacy.join('; ')];
-}
-
-function finishRedirect(res, config, reason) {
-  res.setHeader('Set-Cookie', expiredCookie(OAUTH_COOKIE, {
-    secure: config.cookieSecure,
-    sameSite: config.cookieSecure ? 'None' : 'Lax',
-  }));
-  redirect(res, `/?auth_error=${reason}`);
-}
-
-function appleName(raw) {
-  if (typeof raw !== 'string' || raw === '') return null;
+export function parseCallbackInput(rawInput) {
+  if (typeof rawInput !== 'string') return null;
+  const text = rawInput.trim().replace(/^[<'"]+|[>'"]+$/g, '').trim();
+  if (text === '' || text.length > MAX_CALLBACK_LENGTH) return null;
+  if (!/[?&](code|state)=/.test(text)) return null;
+  let params;
   try {
-    const parsed = JSON.parse(raw);
-    const first = typeof parsed?.name?.firstName === 'string' ? parsed.name.firstName.trim() : '';
-    const last = typeof parsed?.name?.lastName === 'string' ? parsed.name.lastName.trim() : '';
-    const name = `${first} ${last}`.trim();
-    return name === '' ? null : name.slice(0, 120);
+    params = new URL(text, 'http://127.0.0.1').searchParams;
   } catch {
     return null;
   }
+  const code = params.get('code');
+  const state = params.get('state');
+  if (typeof code !== 'string' || code === '' || code.length > 4096) return null;
+  if (typeof state !== 'string' || state === '') return null;
+  return { code, state };
 }
 
-function upsertUser(db, provider, profile) {
+export function advertisedCallbackPort(port) {
+  return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : CALLBACK_PORT;
+}
+
+export function loopbackCallbackUrl(port) {
+  return `http://127.0.0.1:${advertisedCallbackPort(port)}${CALLBACK_PATH}`;
+}
+
+async function exchangeCode(fetchImpl, origin, code) {
+  const deadline = AbortSignal.timeout(20_000);
+  const send = () => fetchImpl(`${origin}/deepai_code/desktop_auth/exchange/`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code }),
+    redirect: 'error',
+    signal: deadline,
+  });
+  let response;
+  try {
+    response = await send();
+  } catch (error) {
+    if (deadline.aborted || !failedBeforeSending(error?.cause)) throw error;
+    response = await send();
+  }
+  if (!response.ok) {
+    const failure = new Error(`DeepAI sign-in exchange answered HTTP ${response.status}`);
+    failure.status = response.status;
+    throw failure;
+  }
+  const payload = await response.json();
+  if (payload === null || typeof payload !== 'object'
+    || typeof payload.api_key !== 'string' || payload.api_key.length > 4096
+    || payload.api_key === '' || /[\r\n]/.test(payload.api_key)) {
+    throw new Error('DeepAI sign-in returned an invalid account');
+  }
+  return {
+    apiKey: payload.api_key,
+    username: typeof payload.username === 'string' ? payload.username : '',
+  };
+}
+
+function failedBeforeSending(cause) {
+  if (cause instanceof AggregateError) {
+    return cause.errors.length > 0 && cause.errors.every(failedBeforeSending);
+  }
+  if (cause === null || typeof cause !== 'object' || !('code' in cause)) return false;
+  if (cause.code === 'ETIMEDOUT') return cause.syscall === 'connect';
+  return RETRYABLE_CONNECT_CODES.has(String(cause.code));
+}
+
+async function socialLoginStatus(fetchImpl, config, apiKey) {
+  try {
+    const response = await fetchImpl(`${config.upstream.origin}/deepai_code/theos`, {
+      headers: codeHeaders(config.upstream.laneVersion, { 'Api-Key': apiKey }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(8_000),
+    });
+    const payload = await response.json().catch(() => null);
+    if (payload === null) return 'unavailable';
+    noteCheckIn(payload);
+    if (payload?.error?.code === 'social_login_required') return 'required';
+    return response.ok ? 'allowed' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
+function cleanUsername(value) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 320);
+}
+
+function usernameForKey(apiKey) {
+  return `key-${sha256(apiKey).slice(0, 16)}`;
+}
+
+function upsertUser(db, username) {
   const now = Date.now();
   return transaction(db, () => {
-    const existing = stmt(db, 'SELECT * FROM users WHERE provider = ? AND subject = ?').get(provider, profile.subject);
+    const existing = stmt(db, 'SELECT * FROM users WHERE provider = ? AND subject = ?').get('deepai', username);
     if (existing !== undefined) {
-      const email = profile.email === '' ? existing.email : profile.email;
-      const emailVerified = profile.email === '' ? existing.email_verified : (profile.emailVerified ? 1 : 0);
-      const name = profile.name ?? existing.name;
-      stmt(db, 'UPDATE users SET email = ?, email_verified = ?, name = ?, last_seen_at = ? WHERE id = ?')
-        .run(email, emailVerified, name, now, existing.id);
-      return { ...existing, email, email_verified: emailVerified, name };
+      stmt(db, 'UPDATE users SET email = ?, last_seen_at = ? WHERE id = ?')
+        .run(username, now, existing.id);
+      return { ...existing, email: username, last_seen_at: now };
     }
-    if (profile.email === '') throw new Error('Cannot create an account without an e-mail address.');
-    const result = stmt(db, 'INSERT INTO users (provider, subject, email, email_verified, name, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(provider, profile.subject, profile.email, profile.emailVerified ? 1 : 0, profile.name, now, now);
-    return { id: Number(result.lastInsertRowid), email: profile.email, name: profile.name, provider };
+    const result = stmt(db, `INSERT INTO users
+      (provider, subject, email, created_at, last_seen_at)
+      VALUES ('deepai', ?, ?, ?, ?)`).run(username, username, now, now);
+    return {
+      id: Number(result.lastInsertRowid),
+      provider: 'deepai',
+      subject: username,
+      email: username,
+      created_at: now,
+      last_seen_at: now,
+    };
   });
+}
+
+function wantsJson(req, url) {
+  if (url.searchParams.get('json') === '1') return true;
+  return String(req.headers.accept ?? '').includes('application/json');
+}
+
+function cookieValue(name, value, maxAgeSeconds, secure) {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    `Max-Age=${maxAgeSeconds}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (secure) parts.push('Secure');
+  return parts.join('; ');
+}
+
+function sessionCookieValue(config, token, ttlMs) {
+  return cookieValue(sessionCookieName(config.cookieSecure), token, Math.floor(ttlMs / 1000), config.cookieSecure);
+}
+
+function loginCookieName(config) {
+  return config.cookieSecure ? `__Host-${LOGIN_COOKIE}` : LOGIN_COOKIE;
+}
+
+function loginCookieValue(config, state) {
+  return cookieValue(loginCookieName(config), state, Math.floor(FLOW_TTL_MS / 1000), config.cookieSecure);
+}
+
+function clearCookieValue(config, name) {
+  return cookieValue(name, '', 0, config.cookieSecure);
+}
+
+function clearSessionCookieValue(config) {
+  const primary = clearCookieValue(config, sessionCookieName(config.cookieSecure));
+  if (!config.cookieSecure) return primary;
+  return [primary, clearCookieValue(config, 'dg_session')];
+}
+
+function signInMessage(code) {
+  if (code === 'social_login_required') return 'Use the Google or Apple button on DeepAI to create a social account, then try again.';
+  if (code === 'social_check_failed') return 'DeepAI could not verify the social account. Try again.';
+  if (code === 'not_allowed') return 'This account is not allowed on this gateway.';
+  if (code === 'expired') return 'The sign-in expired or was already used. Start again.';
+  if (code === 'invalid_callback') return 'Paste the full callback address, including code and state.';
+  if (code === 'rate_limited') return 'Too many sign-in attempts. Try again later.';
+  if (code === 'busy') return 'Too many pending sign-ins. Try again in a few minutes.';
+  return 'DeepAI could not complete the sign-in. Try again.';
 }

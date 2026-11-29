@@ -73,16 +73,3 @@ export async function readJson(req, limit) {
   }
   return value;
 }
-
-export async function readForm(req, limit) {
-  const contentType = mediaType(req);
-  if (contentType !== 'application/x-www-form-urlencoded') {
-    throw new HttpError(415, 'unsupported_media_type', 'Expected a form body.');
-  }
-  const formText = await readBody(req, limit);
-  const fields = Object.create(null);
-  for (const [name, value] of new URLSearchParams(formText)) {
-    if (!(name in fields)) fields[name] = value;
-  }
-  return fields;
-}

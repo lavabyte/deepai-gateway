@@ -47,8 +47,6 @@ describe('gateway integration', () => {
         DEEPAI_API_KEYS: UPSTREAM_KEY,
         DEEPAI_ORIGIN: `http://127.0.0.1:${upstreamPort}`,
         AUTH_ALLOWED_EMAILS: 'test@example.com',
-        AUTH_GOOGLE_CLIENT_ID: 'test-google-client',
-        AUTH_GOOGLE_CLIENT_SECRET: 'test-google-secret',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -58,8 +56,8 @@ describe('gateway integration', () => {
     const db = openDatabase(dbPath);
     const now = Date.now();
     const result = db.prepare(`INSERT INTO users
-      (provider, subject, email, email_verified, name, created_at, last_seen_at)
-      VALUES ('google', 'subject-test', 'test@example.com', 1, 'Test User', ?, ?)`).run(now, now);
+      (provider, subject, email, created_at, last_seen_at)
+      VALUES ('deepai', 'subject-test', 'test@example.com', ?, ?)`).run(now, now);
     const userId = Number(result.lastInsertRowid);
     sessionToken = createSession(db, userId, 3_600_000).token;
     db.close();
@@ -101,6 +99,85 @@ describe('gateway integration', () => {
   test('panel requires a session', async () => {
     const response = await fetch(`${baseUrl}/api/panel/summary`);
     assert.equal(response.status, 401);
+  });
+
+  test('sign-in starts at the DeepAI callback endpoint', async () => {
+    const flow = await startLogin();
+    assert.equal(flow.ok, true);
+    const target = new URL(flow.url);
+    assert.equal(target.origin, `http://127.0.0.1:${stub.address().port}`);
+    assert.equal(target.pathname, '/deepai_code/desktop_auth/');
+    assert.equal(target.searchParams.get('port'), String(port));
+    assert.match(target.searchParams.get('state'), /^[0-9a-f]{64}$/);
+    assert.equal(flow.callbackUrl, `http://127.0.0.1:${port}/callback`);
+    assert.ok(flow.expiresAt > Date.now());
+  });
+
+  test('sign-in redirects a browser to DeepAI', async () => {
+    const response = await fetch(`${baseUrl}/login`, { redirect: 'manual' });
+    assert.equal(response.status, 302);
+    const target = new URL(response.headers.get('location'));
+    assert.equal(target.origin, `http://127.0.0.1:${stub.address().port}`);
+    assert.equal(target.pathname, '/deepai_code/desktop_auth/');
+    assert.equal(target.searchParams.get('port'), String(port));
+  });
+
+  test('pasted callback signs in and can only be used once', async () => {
+    const flow = await startLogin();
+    const completed = await completeLogin(flow, 'complete-code');
+    assert.equal(completed.status, 200);
+    assert.equal(completed.body.ok, true);
+    assert.equal(completed.body.user.email, 'test@example.com');
+    assert.equal(completed.body.user.provider, 'deepai');
+    assert.match(completed.headers.get('set-cookie'), /dg_session=/);
+    const replay = await completeLogin(flow, 'complete-code');
+    assert.equal(replay.status, 400);
+    assert.equal(replay.body.error.code, 'expired');
+  });
+
+  test('direct callback needs the browser that started it', async () => {
+    const flow = await startLogin();
+    const state = new URL(flow.url).searchParams.get('state');
+    const unbound = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, { redirect: 'manual' });
+    assert.equal(unbound.status, 303);
+    assert.equal(unbound.headers.get('location'), '/?auth_error=expired');
+    const callback = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, {
+      redirect: 'manual',
+      headers: { cookie: flow.loginCookie },
+    });
+    assert.equal(callback.status, 303);
+    assert.equal(callback.headers.get('location'), '/?signed_in=1');
+    assert.match(callback.headers.get('set-cookie'), /dg_session=/);
+    const replay = await fetch(`${baseUrl}/callback?code=direct-code&state=${state}`, {
+      redirect: 'manual',
+      headers: { cookie: flow.loginCookie },
+    });
+    assert.equal(replay.status, 303);
+    assert.equal(replay.headers.get('location'), '/?auth_error=expired');
+  });
+
+  test('incomplete callback input is rejected', async () => {
+    const missingState = await postLogin({ url: `${baseUrl}/callback?code=only-code` });
+    assert.equal(missingState.status, 400);
+    assert.equal(missingState.body.error.code, 'invalid_callback');
+    const missingCode = await postLogin({ url: `${baseUrl}/callback?state=${'a'.repeat(64)}` });
+    assert.equal(missingCode.status, 400);
+    assert.equal(missingCode.body.error.code, 'invalid_callback');
+  });
+
+  test('social login and allowlist refusals are explained', async () => {
+    const socialFlow = await startLogin();
+    const social = await completeLogin(socialFlow, 'social-code');
+    assert.equal(social.status, 403);
+    assert.equal(social.body.error.code, 'social_login_required');
+    const blockedFlow = await startLogin();
+    const blocked = await completeLogin(blockedFlow, 'blocked-code');
+    assert.equal(blocked.status, 403);
+    assert.equal(blocked.body.error.code, 'not_allowed');
+    const unavailableFlow = await startLogin();
+    const unavailable = await completeLogin(unavailableFlow, 'unavailable-code');
+    assert.equal(unavailable.status, 503);
+    assert.equal(unavailable.body.error.code, 'social_check_failed');
   });
 
   test('panel summary, key list and models load', async () => {
@@ -437,6 +514,26 @@ describe('gateway integration', () => {
 });
 
 function stubHandler(req, res) {
+  if (req.url === '/deepai_code/desktop_auth/exchange/') {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      let body = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch {}
+      if (!['complete-code', 'direct-code', 'social-code', 'blocked-code', 'unavailable-code'].includes(body.code)) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'bad code' } }));
+        return;
+      }
+      const username = body.code === 'blocked-code' ? 'other@example.com' : 'test@example.com';
+      const apiKey = body.code === 'social-code'
+        ? 'social-key'
+        : body.code === 'unavailable-code' ? 'unavailable-key' : `key-${body.code}`;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ api_key: apiKey, username, is_pro: true }));
+    });
+    return;
+  }
   if (req.url === '/deepai_code/models') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ models: [
@@ -446,6 +543,16 @@ function stubHandler(req, res) {
     return;
   }
   if (req.url === '/deepai_code/theos') {
+    if (req.headers['api-key'] === 'unavailable-key') {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'temporary failure' } }));
+      return;
+    }
+    if (req.headers['api-key'] === 'social-key') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { code: 'social_login_required', message: 'social login required' } }));
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ check_in: { nonce: '0123456789abcdef0123456789abcdef', seconds: 60 } }));
     return;
@@ -526,6 +633,31 @@ async function anthropic(path, body) {
     headers: { 'anthropic-version': '2023-06-01' },
     body,
   });
+}
+
+async function startLogin() {
+  const response = await fetch(`${baseUrl}/login?json=1`);
+  assert.equal(response.status, 200);
+  const loginCookie = response.headers.get('set-cookie')?.split(';')[0] ?? '';
+  assert.match(loginCookie, /^dg_login=[0-9a-f]{64}$/);
+  return { ...(await response.json()), loginCookie };
+}
+
+async function completeLogin(flow, code) {
+  const state = new URL(flow.url).searchParams.get('state');
+  return postLogin({ url: `${flow.callbackUrl}?code=${code}&state=${state}` });
+}
+
+async function postLogin(body) {
+  const response = await fetch(`${baseUrl}/api/login/complete`, {
+    method: 'POST',
+    headers: { origin: baseUrl, 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch {}
+  return { status: response.status, body: parsed, headers: response.headers };
 }
 
 async function panel(path, method = 'GET', body) {

@@ -1,5 +1,5 @@
 import { stmt } from '../db.js';
-import { emailAllowed } from '../config.js';
+import { accountAllowed } from '../config.js';
 import { hashKey, keyAllowsModel, keyLimitState, keyStatus, publicKey } from '../keys.js';
 import { sessionCookieName, sessionFromRequest } from '../auth/session.js';
 import { isPlainObject, integerInRange } from '../util.js';
@@ -16,8 +16,7 @@ export const MAX_BUFFERED_OUTPUT = 4 * 1024 * 1024;
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 export function assertAccountAllowed(config, user) {
-  const verified = user.email_verified === 1 || user.email_verified === true;
-  if (!emailAllowed(config, user.email, verified)) {
+  if (!accountAllowed(config, user.email)) {
     throw apiError(403, 'account_not_allowed', 'This account is not allowed to use this gateway.');
   }
 }
@@ -32,9 +31,8 @@ export function authenticateKey(req, db, config, dialect = 'openai') {
   if (!token.startsWith('sk-') || token.length < 20 || token.length > 120) {
     throw apiError(401, 'invalid_api_key', 'The API key is not valid.', { type: 'authentication_error' });
   }
-  const row = stmt(db, `SELECT k.*, u.email AS user_email, u.email_verified AS user_email_verified,
-    u.name AS user_name, u.provider AS user_provider, u.created_at AS user_created_at,
-    u.last_seen_at AS user_last_seen_at
+  const row = stmt(db, `SELECT k.*, u.email AS user_email, u.provider AS user_provider,
+    u.created_at AS user_created_at, u.last_seen_at AS user_last_seen_at
     FROM api_keys k JOIN users u ON u.id = k.user_id WHERE k.key_hash = ?`).get(hashKey(token));
   if (row === undefined) {
     throw apiError(401, 'invalid_api_key', 'The API key is not valid.', { type: 'authentication_error' });
@@ -45,8 +43,6 @@ export function authenticateKey(req, db, config, dialect = 'openai') {
   const user = {
     id: row.user_id,
     email: row.user_email,
-    email_verified: row.user_email_verified,
-    name: row.user_name,
     provider: row.user_provider,
     created_at: row.user_created_at,
     last_seen_at: row.user_last_seen_at,

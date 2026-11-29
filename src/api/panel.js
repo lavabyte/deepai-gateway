@@ -214,7 +214,6 @@ function summary(db, catalog, config, upstream, user, range) {
       version: config.version,
       base_url: config.publicUrl,
       upstream_configured: upstream.configured,
-      providers: config.auth.providers,
     },
   };
 }

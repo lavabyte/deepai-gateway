@@ -18,7 +18,8 @@ and Polish.
   `tool_choice`, `stop_sequences` and Anthropic SSE events.
 - `GET /v1/models` also answers Anthropic shape when the request carries an
   `anthropic-version` header.
-- Google and Apple OIDC sign-in for the dashboard. No passwords are stored.
+- DeepAI callback sign-in for the dashboard. DeepAI handles Google and Apple
+  authentication, so the gateway stores no passwords and needs no OAuth client.
 - Per-user dashboard: request/token/latency statistics, model catalogue and
   API keys with expiry, request/token quotas and model restrictions.
 - Keys are shown once. Only a SHA-256 digest is stored.
@@ -31,7 +32,8 @@ batches, an admin console, or a client SDK.
 
 - Node.js **24 or newer** and npm. `node:sqlite` is used directly.
 - A DeepAI Code account/API key for the upstream.
-- A Google OAuth client and/or an Apple Services ID for dashboard sign-in.
+- A DeepAI account for dashboard sign-in. Google and Apple accounts work
+  through DeepAI's own login page.
 - TLS in production. The API keys travel in HTTP headers.
 
 A single small process is enough. The database is a local file; there is no
@@ -43,7 +45,7 @@ Redis, Postgres, Docker requirement or reverse-proxy dependency.
 git clone https://github.com/lavabyte/deepai-gateway.git deepai-gateway
 cd deepai-gateway
 cp .env.example .env
-# edit .env: set DEEPAI_API_KEYS, PUBLIC_URL and at least one OAuth provider
+# edit .env: set DEEPAI_API_KEYS and PUBLIC_URL
 npm ci --omit=dev
 npm start
 ```
@@ -56,18 +58,17 @@ runs the integration suite on an ephemeral port.
 
 ## Configuration
 
-Every setting is optional except `DEEPAI_API_KEYS` and one OAuth provider.
+Every setting is optional except `DEEPAI_API_KEYS`.
 See [`.env.example`](.env.example) for the complete list. The important ones:
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `PUBLIC_URL` | `http://localhost:8787` | Exact public origin. OAuth redirects and cookies use it. |
+| `PUBLIC_URL` | `http://127.0.0.1:8787` | Exact public origin. Cookies and links use it. |
 | `HOST` / `PORT` | `0.0.0.0` / `8787` | Listener. Use `127.0.0.1` behind a reverse proxy. |
 | `DEEPAI_API_KEYS` | empty | Comma/space/newline separated upstream keys. |
 | `DEEPAI_ORIGIN` | `https://api.deepai.org` | Compatible upstream. Leave default for DeepAI. |
-| `AUTH_ALLOWED_EMAILS` | empty | Exact addresses allowed to sign in. |
+| `AUTH_ALLOWED_EMAILS` | empty | Exact DeepAI account names allowed to sign in. |
 | `AUTH_ALLOWED_DOMAINS` | empty | Domains allowed to sign in, without `@`. |
-| `AUTH_OPEN_SIGNUPS` | `0` | Allow any verified account **only** when both allowlists are empty. |
 | `MAX_KEYS` | `5` | Keys per user. Expired keys still count until deleted. |
 | `RATE_LIMIT_PER_MIN` | `0` | Optional per-key request limiter; `0` disables it. |
 | `MAX_CONCURRENT` | `16` | Upstream completion concurrency per process. |
@@ -76,40 +77,39 @@ See [`.env.example`](.env.example) for the complete list. The important ones:
 
 Access rules:
 
-1. The provider must return a verified e-mail.
-2. The address must match `AUTH_ALLOWED_EMAILS`, or its domain must match
-   `AUTH_ALLOWED_DOMAINS`.
-3. If both lists are empty, sign-in is allowed only with
-   `AUTH_OPEN_SIGNUPS=1`. Otherwise the dashboard is closed and only the API
-   remains usable.
+1. Every eligible DeepAI account is accepted when both allowlists are empty.
+2. With an allowlist set, the DeepAI account name must match
+   `AUTH_ALLOWED_EMAILS`, or its domain must match `AUTH_ALLOWED_DOMAINS`.
+3. The exchange must return a usable DeepAI account and pass DeepAI's social
+   login check.
 
 Changing the allowlist does not delete existing accounts, but every session
 and API call re-checks it immediately.
 
-## Google sign-in
+## Dashboard sign-in
 
-1. In Google Cloud Console create an **OAuth 2.0 Client ID** of type *Web
-   application*.
-2. Add an authorized redirect URI: `<PUBLIC_URL>/auth/google/callback`.
-3. Put the client ID and secret in `GOOGLE_CLIENT_ID` and
-   `GOOGLE_CLIENT_SECRET`.
+The dashboard uses the same loopback callback flow as the DeepAI desktop app.
+There are no OAuth client IDs or secrets to configure, because DeepAI itself
+offers Google and Apple sign-in.
 
-Google returns `email` and `email_verified`; unverified addresses are refused.
+1. Open the dashboard and click **Open DeepAI sign-in**. A new tab goes to
+   DeepAI.
+2. Authenticate with the Google or Apple account you use for DeepAI Code.
+   DeepAI redirects to `http://127.0.0.1:<port>/callback?code=...&state=...`.
+3. When the dashboard itself is opened at that exact loopback origin
+   (`http://127.0.0.1:<port>`), the callback signs it in automatically.
+   Otherwise, copy the full callback address from the address bar and paste
+   it into the dashboard. This is always required behind a proxy, and when
+   the dashboard is opened as `localhost`, which is a different cookie host.
 
-## Apple sign-in
+Each callback is one-shot and expires after five minutes. The gateway keeps at
+most 64 pending flows in memory. The exchanged DeepAI key is used once to
+verify the account and is never stored; the gateway keeps only the public
+account name and its own API keys.
 
-1. In the Apple Developer portal create a **Services ID** for Sign in with
-   Apple. Use that value as `APPLE_CLIENT_ID`.
-2. Create a Sign in with Apple key (`.p8`), then set `APPLE_TEAM_ID`,
-   `APPLE_KEY_ID` and either `APPLE_PRIVATE_KEY_FILE` or
-   `APPLE_PRIVATE_KEY` (escape newlines as `\n`).
-3. Configure the Services ID return URL as
-   `<PUBLIC_URL>/auth/apple/callback`. Apple posts the callback with
-   `response_mode=form_post`; the gateway handles that POST.
-4. Verify the domain for the Services ID. Apple requires HTTPS for it.
-
-Apple returns the e-mail only on the first authorization. The gateway stores
-the address then and reuses it for that Apple subject on later sign-ins.
+The callback port is the gateway's listening port when it is between 1024 and
+65535. Privileged or out-of-range ports fall back to `8787`, so keep that port
+reachable when you bind to a privileged port.
 
 ## API usage
 
@@ -255,11 +255,19 @@ the file is created owner-only (`0600`).
 
 - API key secrets and session tokens are stored as SHA-256 digests. A database
   leak does not directly hand over usable credentials.
-- Dashboard mutations require a same-origin JSON request; logout is same-origin
-  too. Session cookies are `HttpOnly` and `SameSite=Lax`; OAuth state cookies
-  use `SameSite=None; Secure` when the public URL is HTTPS.
-- OAuth uses state, nonce and PKCE (Google), checks issuer/audience/expiry and
-  verifies signatures against the provider's JWKS.
+- Dashboard mutations require a same-origin JSON request; logout and the
+  pasted callback are same-origin too. Session cookies are `HttpOnly`,
+  `SameSite=Lax`, and `Secure` when TLS is configured.
+- DeepAI sign-in uses a 256-bit random state, a five-minute one-shot callback
+  and a bounded in-memory flow table. A direct callback must also present the
+  `HttpOnly` cookie set when the flow started, so another browser cannot
+  install a session. The exchanged upstream key is used only for the account
+  check and is discarded.
+- The account allowlist compares the DeepAI account name (usually an e-mail).
+  It is an access filter, not independent proof that the account owns the
+  domain; prefer exact names for strict deployments.
+- If DeepAI cannot confirm that the account uses Google or Apple, sign-in is
+  refused instead of silently bypassing the social-login rule.
 - Request bodies are size-limited and must arrive within 15 seconds; compressed
   bodies are refused, and upstream reads, streams and tool-call buffers are
   bounded. Upload slots are separate from completion slots.
@@ -282,7 +290,7 @@ src/
   db.js                  SQLite schema, pragmas, pruning
   keys.js                key creation, hashing, limits
   openai.js              OpenAI <-> Responses mapping and wire shapes
-  auth/                  Google/Apple OAuth, sessions
+  auth/                  DeepAI callback sign-in, sessions
   http/                  router, body limits, responses, origin checks
   upstream/              DeepAI lane identity, transport, catalog, SSE client
   api/                   OpenAI, Anthropic and dashboard JSON routes
@@ -296,9 +304,13 @@ test/                    integration suite with a stub upstream
 - **`not_configured` / 503**: `DEEPAI_API_KEYS` is empty.
 - **`catalog_unavailable` / 503**: the upstream refused the key, is
   unreachable, or returned an empty catalogue. Check `LOG_LEVEL=debug`.
-- **Sign-in redirects with `?auth_error=...`**: the reason is in the URL;
-  `not_allowed` means the e-mail/domain allowlist rejected the account, and
-  `email_unverified` means the provider did not verify the address.
+- **Sign-in redirects with `?auth_error=...`**: `expired` means the
+  callback was already used or older than five minutes; `invalid_callback`
+  means the pasted address is incomplete; `exchange_failed` means DeepAI
+  refused the code; `social_login_required` means the DeepAI account has no
+  Google or Apple login; `social_check_failed` means DeepAI could not confirm
+  that login; `not_allowed` means the allowlist rejected it; `busy` means too
+  many sign-ins are pending.
 - **401 from the API**: the key is wrong, expired, deleted, or its owner is no
   longer allowed by the current allowlist.
 - **429 `quota_exceeded`**: the key reached its request/token limit for its

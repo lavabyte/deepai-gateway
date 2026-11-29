@@ -26,7 +26,7 @@ function splitSettingList(value) {
     .filter((item) => item !== '');
 }
 
-function emailAllowlist(value) {
+function accountAllowlist(value) {
   return new Set(splitSettingList(value).map((item) => item.toLowerCase()));
 }
 
@@ -53,22 +53,10 @@ function normalizePublicUrl(value) {
   return parsedUrl.origin;
 }
 
-function privateKey(env, inlineName, fileName) {
-  const inline = env[inlineName];
-  if (typeof inline === 'string' && inline.trim() !== '') {
-    return inline.replace(/\\n/g, '\n');
-  }
-  const file = env[fileName];
-  if (typeof file === 'string' && file.trim() !== '') {
-    return readFileSync(file, 'utf8');
-  }
-  return '';
-}
-
 export function loadConfig(env = process.env) {
   const port = integerSetting(env, 'PORT', 8787, 0, 65535);
   const host = String(env.HOST ?? '').trim() || '0.0.0.0';
-  const publicUrl = normalizePublicUrl(env.PUBLIC_URL) || `http://localhost:${port === 0 ? 8787 : port}`;
+  const publicUrl = normalizePublicUrl(env.PUBLIC_URL) || `http://127.0.0.1:${port === 0 ? 8787 : port}`;
   const https = publicUrl.startsWith('https://');
 
   const keyFile = typeof env.DEEPAI_API_KEYS_FILE === 'string' && env.DEEPAI_API_KEYS_FILE.trim() !== ''
@@ -77,25 +65,8 @@ export function loadConfig(env = process.env) {
   const fileKeys = keyFile === '' ? [] : splitSettingList(readFileSync(keyFile, 'utf8'));
   const upstreamKeys = [...new Set([...splitSettingList(env.DEEPAI_API_KEYS), ...splitSettingList(env.DEEPAI_API_KEY), ...fileKeys])];
 
-  const appleKey = privateKey(env, 'APPLE_PRIVATE_KEY', 'APPLE_PRIVATE_KEY_FILE');
-  const google = {
-    clientId: String(env.GOOGLE_CLIENT_ID ?? '').trim(),
-    clientSecret: String(env.GOOGLE_CLIENT_SECRET ?? '').trim(),
-  };
-  const apple = {
-    clientId: String(env.APPLE_CLIENT_ID ?? '').trim(),
-    teamId: String(env.APPLE_TEAM_ID ?? '').trim(),
-    keyId: String(env.APPLE_KEY_ID ?? '').trim(),
-    privateKey: appleKey,
-  };
-  const providers = {
-    google: google.clientId !== '' && google.clientSecret !== '',
-    apple: apple.clientId !== '' && apple.teamId !== '' && apple.keyId !== '' && apple.privateKey !== '',
-  };
-
-  const allowedEmails = emailAllowlist(env.AUTH_ALLOWED_EMAILS);
+  const allowedAccounts = accountAllowlist(env.AUTH_ALLOWED_EMAILS);
   const allowedDomains = domainAllowlist(env.AUTH_ALLOWED_DOMAINS);
-  const openSignups = booleanSetting(env, 'AUTH_OPEN_SIGNUPS', false);
 
   const origin = upstreamOrigin(env.DEEPAI_ORIGIN);
   const database = resolve(ROOT, String(env.DATABASE ?? '').trim() || join('data', 'gateway.db'));
@@ -128,12 +99,8 @@ export function loadConfig(env = process.env) {
     },
 
     auth: {
-      providers,
-      google,
-      apple,
-      allowedEmails,
+      allowedAccounts,
       allowedDomains,
-      openSignups,
       sessionTtlMs: integerSetting(env, 'SESSION_TTL_DAYS', 30, 1, 365) * 86_400_000,
       loginAttempts: integerSetting(env, 'LOGIN_ATTEMPTS', 30, 1, 1_000),
       loginWindowMs: 15 * 60_000,
@@ -149,14 +116,11 @@ export function loadConfig(env = process.env) {
       usageMaxRows: integerSetting(env, 'USAGE_MAX_ROWS', 250_000, 0, 10_000_000),
     },
 
-    version: '2.0.0',
+    version: '2.1.0',
   };
 
   if (!['debug', 'info', 'warn', 'error', 'silent'].includes(config.logLevel)) {
     config.logLevel = 'info';
-  }
-  if (!providers.google && !providers.apple) {
-    config.auth.warning = 'No OAuth provider is configured (Google or Apple).';
   }
   return Object.freeze(config);
 }
@@ -177,17 +141,15 @@ function upstreamOrigin(raw) {
   return parsed.origin;
 }
 
-export function emailAllowed(config, email, verified) {
-  if (verified !== true) return false;
-  if (typeof email !== 'string' || email === '') return false;
-  const address = email.toLowerCase();
-  const domain = address.includes('@') ? address.slice(address.lastIndexOf('@') + 1) : '';
-  if (config.auth.allowedEmails.size > 0 && config.auth.allowedEmails.has(address)) return true;
-  if (config.auth.allowedDomains.size > 0 && config.auth.allowedDomains.has(domain)) return true;
-  if (config.auth.allowedEmails.size === 0 && config.auth.allowedDomains.size === 0) {
-    return config.auth.openSignups === true;
-  }
-  return false;
+export function accountAllowed(config, account) {
+  if (typeof account !== 'string') return false;
+  const address = account.trim().toLowerCase();
+  if (address === '' || /[\s\u0000-\u001f\u007f]/.test(address)) return false;
+  if (config.auth.allowedAccounts.size === 0 && config.auth.allowedDomains.size === 0) return true;
+  if (config.auth.allowedAccounts.has(address)) return true;
+  const parts = address.split('@');
+  if (parts.length !== 2 || parts[0] === '' || parts[1] === '') return false;
+  return config.auth.allowedDomains.has(parts[1]);
 }
 
 export function describeConfig(config) {
@@ -196,8 +158,7 @@ export function describeConfig(config) {
     publicUrl: config.publicUrl,
     database: config.database,
     upstreamKeys: config.upstream.keys.length,
-    providers: Object.entries(config.auth.providers).filter(([, on]) => on).map(([name]) => name),
-    openSignups: config.auth.openSignups,
+    allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
     maxConcurrent: config.upstream.maxConcurrent,
     maxKeys: config.limits.maxKeys,
   };
