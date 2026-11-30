@@ -37,6 +37,8 @@ const state = {
   renderId: 0,
   currency: 'USD',
   rates: null,
+  bootstrap: null,
+  summaries: {},
 };
 
 const view = document.getElementById('view');
@@ -53,6 +55,18 @@ const localeFlag = document.getElementById('locale-flag');
 const currencyButton = document.getElementById('currency-button');
 const currencyMenu = document.getElementById('currency-menu');
 const currencySign = document.getElementById('currency-sign');
+const bootstrapElement = document.getElementById('dashboard-bootstrap');
+const bootstrapData = readBootstrap();
+
+function readBootstrap() {
+  if (!bootstrapElement) return null;
+  try {
+    const data = JSON.parse(bootstrapElement.textContent);
+    return data !== null && typeof data === 'object' ? data : null;
+  } catch {
+    return null;
+  }
+}
 
 
 function h(tag, props = {}, ...children) {
@@ -217,13 +231,17 @@ function initialLocale() {
 async function loadLocale(code, remember = true) {
   const chosen = LOCALES.some((entry) => entry.code === code) ? code : 'en';
   let messages;
-  try {
-    const response = await fetch(`/locales/${chosen}.json`, { credentials: 'same-origin' });
-    if (!response.ok) throw new Error('locale');
-    messages = await response.json();
-  } catch {
-    if (chosen !== 'en') return loadLocale('en', remember);
-    messages = state.fallback;
+  if (state.bootstrap?.locale?.code === chosen && state.bootstrap.locale.messages) {
+    messages = state.bootstrap.locale.messages;
+  } else {
+    try {
+      const response = await fetch(`/locales/${chosen}.json`, { credentials: 'same-origin' });
+      if (!response.ok) throw new Error('locale');
+      messages = await response.json();
+    } catch {
+      if (chosen !== 'en') return loadLocale('en', remember);
+      messages = state.fallback;
+    }
   }
   state.locale = chosen;
   state.messages = messages;
@@ -251,7 +269,8 @@ function applyStaticText() {
       if (attribute && key) node.setAttribute(attribute, t(key));
     }
   }
-  document.title = t('nav.overview') + ' · DeepAI Gateway';
+  const route = document.body.dataset.page === 'models' ? 'models' : document.body.dataset.page === 'keys' ? 'keys' : currentRoute();
+  document.title = t(route === 'models' ? 'nav.models' : route === 'keys' ? 'nav.keys' : 'nav.overview') + ' · DeepAI Gateway';
 }
 
 function renderLocaleButton() {
@@ -273,6 +292,10 @@ function renderLocaleButton() {
         click: async () => {
           closeLocaleMenu();
           await loadLocale(option.code);
+          if (document.body.dataset.page === 'models') {
+            location.reload();
+            return;
+          }
           await render();
         },
       },
@@ -345,7 +368,7 @@ function renderCurrencyButton() {
           state.currency = option.code;
           try { localStorage.setItem(CURRENCY_KEY, option.code); } catch {}
           renderCurrencyButton();
-          await loadRates();
+          if (document.body.dataset.page !== 'models') await loadRates();
           await render();
         },
       },
@@ -393,7 +416,11 @@ function signedOutSession() {
   };
 }
 
-async function loadSession() {
+async function loadSession(force = false) {
+  if (!force && state.session !== null) {
+    renderAccountBadge();
+    return;
+  }
   try {
     state.session = await api('/api/session');
   } catch (error) {
@@ -461,7 +488,22 @@ function errorNode(error, retry) {
   );
 }
 
+function summaryForRange(name) {
+  const range = state.summaries?.[name];
+  if (!range) return null;
+  const base = state.bootstrap ?? {};
+  return {
+    account: base.account,
+    server: base.server,
+    limits: base.limits,
+    recent: base.recent ?? [],
+    catalog: base.catalog,
+    ...range,
+  };
+}
+
 async function render() {
+  if (document.body.dataset.page === 'models') return;
   const renderId = ++state.renderId;
   state.route = currentRoute();
   markNav(state.route);
@@ -481,27 +523,19 @@ async function render() {
   if (renderId !== state.renderId) return;
   try {
     if (state.route === 'models') {
-      try {
-        state.models = await api('/api/panel/models');
-      } catch (error) {
-        if (error.code === 'catalog_not_ready' || error.code === 'catalog_signin_required') {
-          if (renderId !== state.renderId) return;
-          if (state.session?.signedIn === true) renderModelsReconnect();
-          else renderModelsWaiting();
-          return;
-        }
-        throw error;
-      }
-      if (renderId !== state.renderId) return;
-      renderModels();
-    } else if (state.session?.signedIn !== true) {
+      location.replace('/models');
+      return;
+    }
+    if (state.session?.signedIn !== true) {
       renderSignIn();
     } else if (state.route === 'keys') {
-      state.keys = await api('/api/panel/keys');
+      if (state.keys === null) state.keys = await api('/api/panel/keys');
       if (renderId !== state.renderId) return;
       renderKeys();
     } else {
-      state.summary = await api(`/api/panel/summary?range=${encodeURIComponent(state.range)}`);
+      const embedded = summaryForRange(state.range);
+      if (embedded !== null) state.summary = embedded;
+      else state.summary = await api(`/api/panel/summary?range=${encodeURIComponent(state.range)}`);
       if (renderId !== state.renderId) return;
       renderOverview();
     }
@@ -548,7 +582,11 @@ function renderSignIn() {
     submit.textContent = t('signin.signingIn');
     try {
       await api('/api/login/complete', { method: 'POST', body: { url: input.value } });
-      await loadSession();
+      await loadSession(true);
+      state.summaries = {};
+      state.summary = null;
+      state.keys = null;
+      state.models = null;
       toast(t('signin.signedIn'));
       await render();
     } catch (error) {
@@ -638,10 +676,16 @@ function rangeBar() {
       type: 'button',
       text: t(`overview.range.${range}`),
       on: {
-        click: async () => {
+        click: () => {
           if (state.range === range) return;
           state.range = range;
-          await render();
+          const embedded = summaryForRange(range);
+          if (embedded !== null) {
+            state.summary = embedded;
+            renderOverview();
+          } else {
+            render();
+          }
         },
       },
     })),
@@ -740,8 +784,11 @@ function renderOverview() {
     metrics,
     currencyNote(),
     h('div', { class: 'grid grid--main mt-3' },
-      section(t('overview.modelsTitle'), t('overview.modelsSub'), h('div', { class: 'mt-2' }, modelRows)),
-      h('div', { class: 'stack' }, account, chart),
+      h('div', { class: 'stack' },
+        section(t('overview.modelsTitle'), t('overview.modelsSub'), h('div', { class: 'mt-2' }, modelRows)),
+        chart,
+      ),
+      h('div', { class: 'stack' }, account, connectionCard(data)),
     ),
     h('div', { class: 'mt-3' },
       section(t('overview.recentTitle'), t('overview.recentSub'), h('div', { class: 'mt-2' }, recentRows)),
@@ -861,7 +908,9 @@ async function refreshBalance(button) {
   try {
     const result = await api('/api/panel/account/refresh', { method: 'POST' });
     toast(t('account.balanceToast', { amount: result.allowance?.balance ?? '—' }));
-    await loadSession();
+    await loadSession(true);
+    state.summaries = {};
+    state.summary = null;
     await render();
   } catch (error) {
     toast(accountIssueText(error.code) ?? error.message, 'error');
@@ -896,71 +945,7 @@ function accountRow(label, value) {
 }
 
 
-function renderModelsWaiting() {
-  clear(view);
-  view.append(
-    h('div', { class: 'page__head' },
-      h('h1', { class: 'page__title', text: t('models.title') }),
-      h('p', { class: 'page__sub', text: t('models.subtitle') }),
-    ),
-    h('div', { class: 'card empty' },
-      h('div', { class: 'empty__title', text: t('models.needsSignInTitle') }),
-      h('div', { text: t('models.needsSignInBody') }),
-      h('div', { class: 'row mt-3' },
-        h('a', { class: 'btn btn--primary', href: '/#/', text: t('signin.title') }),
-      ),
-    ),
-  );
-}
-function renderModelsReconnect() {
-  clear(view);
-  view.append(
-    h('div', { class: 'page__head' },
-      h('h1', { class: 'page__title', text: t('models.title') }),
-      h('p', { class: 'page__sub', text: t('models.subtitle') }),
-    ),
-    h('div', { class: 'card empty' },
-      h('div', { class: 'empty__title', text: t('models.needsSignInTitle') }),
-      h('div', { text: t('models.reconnectBody') }),
-      h('div', { class: 'row mt-3' },
-        h('a', { class: 'btn btn--primary', href: '/login', text: t('signin.getUrl') }),
-      ),
-    ),
-  );
-}
 
-
-function renderModels() {
-  const data = state.models;
-  const head = h('div', { class: 'page__head row row--between row--wrap' },
-    h('div', {},
-      h('h1', { class: 'page__title', text: t('models.title') }),
-      h('p', { class: 'page__sub', text: t('models.subtitle') }),
-    ),
-    h('a', { class: 'btn btn--secondary', href: '/models', text: t('models.openCatalog') }),
-  );
-  const cards = h('div', { class: 'grid grid--3' });
-  for (const model of data.models) {
-    const free = model.tier === 'free' || model.premier === false;
-    cards.append(h('article', { class: 'card' },
-      h('div', { class: 'row row--between' },
-        h('div', { class: 'model-row__name', text: model.name }),
-        h('span', { class: `badge ${free ? 'badge--green' : 'badge--violet'}`, text: free ? t('models.free') : t('models.premier') }),
-      ),
-      h('div', { class: 'mono tiny muted mt-2', text: model.id }),
-      model.description ? h('p', { class: 'page__sub mt-2', text: model.description }) : null,
-      h('div', { class: 'stack mt-3' },
-        h('div', { class: 'row row--between' }, h('span', { class: 'tiny muted', text: t('models.context') }), h('span', { class: 'tiny mono', text: formatCompactNumber(model.context_window) })),
-        h('div', { class: 'row row--between' }, h('span', { class: 'tiny muted', text: t('models.maxOutput') }), h('span', { class: 'tiny mono', text: formatCompactNumber(model.maxTokens) })),
-        h('div', { class: 'row row--between' }, h('span', { class: 'tiny muted', text: t('models.rate') }), h('span', { class: 'tiny mono', text: model.rateLabel })),
-        h('div', { class: 'row row--between' }, h('span', { class: 'tiny muted', text: t('models.reasoning') }), h('span', { class: 'tiny', text: model.reasoning ? t('common.yes') : t('common.no') })),
-      ),
-    ));
-  }
-  if (data.models.length === 0) cards.append(h('div', { class: 'card empty', text: t('models.empty') }));
-  clear(view);
-  view.append(head, cards, h('div', { class: 'tiny muted mt-3', text: t('models.fetched', { when: formatDateTime(data.fetched_at) }) }));
-}
 
 
 function renderKeys() {
@@ -993,6 +978,7 @@ function renderKeys() {
           h('th', { text: t('keys.tableName') }),
           h('th', { text: t('keys.tableStatus') }),
           h('th', { text: t('keys.expiry') }),
+          h('th', { text: t('keys.models') }),
           h('th', { text: t('keys.tableUsage') }),
           h('th', { text: t('keys.tableLastUsed') }),
           h('th', { class: 'num', text: t('keys.tableActions') }),
@@ -1017,13 +1003,13 @@ function keyRow(key, data) {
     h('td', {},
       h('div', { class: 'model-row__name', text: key.name }),
       h('div', { class: 'tiny mono muted', text: `${key.prefix}…` }),
-      h('div', { class: 'tiny muted mt-2', title: modelNames.join(', '), text: modelLabel }),
     ),
     h('td', {}, h('span', { class: `badge ${expired ? 'badge--red' : 'badge--green'}` },
       h('span', { class: 'dot' }),
       expired ? t('common.expired') : t('common.active'),
     )),
     h('td', { class: 'tiny muted', text: key.expires_at ? formatDateTime(key.expires_at) : t('keys.expiryNever') }),
+    h('td', { class: 'tiny muted', title: modelNames.join(', '), text: modelLabel }),
     h('td', { style: 'min-width:180px' }, keyLimitCell(key)),
     h('td', { class: 'tiny muted', text: key.last_used_at ? formatRelativeTime(key.last_used_at) : '—' }),
     h('td', { class: 'num' }, h('div', { class: 'row row--right row--wrap' },
@@ -1066,9 +1052,9 @@ function keyLimitCell(key) {
   return h('div', {}, ...parts, h('div', { class: 'tiny muted mt-2', text: windowLabel }));
 }
 
-function docsSection(data) {
-  const base = location.origin.replace(/\/$/, '');
-  const model = data.models[0]?.id ?? 'deepai-code';
+function connectionCommands(data) {
+  const base = String(data.server?.base_url || location.origin).replace(/\/$/, '');
+  const model = data.models?.[0]?.model ?? state.models?.models?.[0]?.id ?? 'deepseek-v4.1-flash';
   const openai = [
     `export DEEPAI_GATEWAY_URL="${base}"`,
     'export DEEPAI_GATEWAY_KEY="sk-..."',
@@ -1088,18 +1074,35 @@ function docsSection(data) {
     '  -H "content-type: application/json" \\',
     `  -d '{"model":"${model}","max_tokens":1024,"messages":[{"role":"user","content":"Hello"}]}'`,
   ].join('\n');
+  return { openai, anthropic };
+}
+
+function connectionCard(data) {
+  const commands = connectionCommands(data);
+  return section(t('docs.title'), t('docs.subtitle'),
+    h('div', { class: 'mt-3 stack' },
+      h('div', { class: 'field__label', text: t('docs.openai') }),
+      snippet(commands.openai),
+      h('div', { class: 'field__label mt-2', text: t('docs.anthropic') }),
+      snippet(commands.anthropic),
+    ),
+  );
+}
+
+function docsSection(data) {
+  const commands = connectionCommands(data);
   return h('section', { class: 'mt-3 stack' },
     h('div', {}, h('h2', { class: 'page__title', text: t('docs.title') }), h('p', { class: 'page__sub', text: t('docs.subtitle') })),
     h('div', { class: 'grid grid--main' },
       h('div', { class: 'card' },
         h('h3', { class: 'card__title', text: t('docs.openai') }),
         h('p', { class: 'card__sub mt-2', text: t('docs.openaiDesc') }),
-        h('div', { class: 'mt-3' }, snippet(openai)),
+        h('div', { class: 'mt-3' }, snippet(commands.openai)),
       ),
       h('div', { class: 'card' },
         h('h3', { class: 'card__title', text: t('docs.anthropic') }),
         h('p', { class: 'card__sub mt-2', text: t('docs.anthropicDesc') }),
-        h('div', { class: 'mt-3' }, snippet(anthropic)),
+        h('div', { class: 'mt-3' }, snippet(commands.anthropic)),
       ),
     ),
   );
@@ -1205,19 +1208,28 @@ function select(options, value) {
   return node;
 }
 
+function localDateValue(timestamp) {
+  const date = new Date(timestamp);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+}
+
 function openKeyModal(existing) {
   const models = state.keys.models ?? [];
-  const selected = new Set(existing?.allowed_models ?? []);
+  const freeIds = models.filter((model) => model.premier === false).map((model) => model.id);
+  const paidIds = models.filter((model) => model.premier === true).map((model) => model.id);
+  const allIds = models.map((model) => model.id);
+  const originalExpiryDate = existing?.expires_at ? localDateValue(existing.expires_at) : '';
+  let unrestricted = existing ? existing.models_restricted !== true : freeIds.length === 0;
+  const selected = new Set();
+  if (existing) {
+    for (const id of existing.models_restricted ? existing.allowed_models : allIds) selected.add(id);
+  } else if (unrestricted) {
+    for (const id of allIds) selected.add(id);
+  } else {
+    for (const id of freeIds) selected.add(id);
+  }
   const name = h('input', { class: 'input', type: 'text', maxLength: 64, placeholder: t('keys.namePlaceholder'), value: existing?.name ?? '' });
-  const expirySelect = select([
-    ...(existing ? [{ value: 'keep', label: t('keys.expiryKeep') }] : []),
-    { value: 'never', label: t('keys.expiryNever') },
-    { value: '7', label: t('keys.expiry7') },
-    { value: '30', label: t('keys.expiry30') },
-    { value: '90', label: t('keys.expiry90') },
-  ], existing ? 'keep' : 'never');
-  let expiryChanged = false;
-  expirySelect.addEventListener('change', () => { expiryChanged = true; });
+  const nameError = h('div', { class: 'note note--error', hidden: true, text: t('keys.nameRequired') });
   const windowSelect = select([
     { value: 'unlimited', label: t('keys.window.unlimited') },
     { value: 'hour', label: t('keys.window.hour') },
@@ -1227,28 +1239,48 @@ function openKeyModal(existing) {
   ], existing?.limit_window ?? 'unlimited');
   const requestLimit = h('input', { class: 'input', type: 'number', min: '1', step: '1', placeholder: t('common.unlimited'), value: existing?.limit_requests ?? '' });
   const tokenLimit = h('input', { class: 'input', type: 'number', min: '1', step: '1', placeholder: t('common.unlimited'), value: existing?.limit_tokens ?? '' });
+  const requestField = field(t('keys.limitRequests'), requestLimit, t('keys.requestLimitHint'));
+  const tokenField = field(t('keys.limitTokens'), tokenLimit, t('keys.tokenLimitHint'));
+  const expiryMode = select([
+    { value: 'never', label: t('keys.expiryNever') },
+    { value: 'date', label: t('keys.expiryOnDate') },
+  ], existing?.expires_at ? 'date' : 'never');
+  const expiryDate = h('input', { class: 'input', type: 'date', value: originalExpiryDate });
+  const expiryField = field(t('keys.expiryDate'), expiryDate, t('keys.expiryHint'));
+  const expiryNote = h('div', { class: 'note note--warning', hidden: true, text: t('keys.expiryPassed') });
+  const syncExpiry = () => {
+    const onDate = expiryMode.value === 'date';
+    expiryField.hidden = !onDate;
+    const value = onDate && expiryDate.value ? new Date(expiryDate.value + 'T23:59:59').getTime() : null;
+    expiryNote.hidden = value === null || value > Date.now();
+  };
   const syncLimits = () => {
     const unlimited = windowSelect.value === 'unlimited';
-    requestLimit.disabled = unlimited;
-    tokenLimit.disabled = unlimited;
-    if (unlimited) {
-      requestLimit.value = '';
-      tokenLimit.value = '';
-    }
+    requestField.hidden = unlimited;
+    tokenField.hidden = unlimited;
   };
   windowSelect.addEventListener('change', syncLimits);
+  expiryMode.addEventListener('change', () => {
+    if (expiryMode.value === 'date' && expiryDate.value === '') expiryDate.value = localDateValue(Date.now());
+    syncExpiry();
+  });
+  expiryDate.addEventListener('change', syncExpiry);
   syncLimits();
+  syncExpiry();
   const modelPills = h('div', { class: 'pill-list' });
   const refreshPills = () => {
     clear(modelPills);
     for (const model of models) {
+      const on = selected.has(model.id);
       modelPills.append(h('button', {
         class: 'pill',
         type: 'button',
-        dataset: { on: selected.has(model.id) ? 'true' : 'false' },
+        dataset: { on: on ? 'true' : 'false' },
+        attrs: { 'aria-pressed': on ? 'true' : 'false' },
         text: model.name,
         on: {
           click: () => {
+            unrestricted = false;
             if (selected.has(model.id)) selected.delete(model.id);
             else selected.add(model.id);
             refreshPills();
@@ -1257,58 +1289,93 @@ function openKeyModal(existing) {
       }));
     }
   };
+  const pickModels = (ids, nextUnrestricted) => {
+    selected.clear();
+    for (const id of ids) selected.add(id);
+    unrestricted = nextUnrestricted;
+    refreshPills();
+  };
   refreshPills();
+  const quickPick = (label, action, disabled = false) => h('button', {
+    class: 'btn btn--sm btn--secondary',
+    type: 'button',
+    text: label,
+    disabled,
+    on: { click: action },
+  });
+  const quickPicks = h('div', { class: 'row row--wrap' },
+    quickPick(t('keys.selectFree'), () => pickModels(freeIds, false), freeIds.length === 0),
+    quickPick(t('keys.selectPaid'), () => pickModels(paidIds, false), paidIds.length === 0),
+    quickPick(t('common.all'), () => pickModels(allIds, true)),
+    quickPick(t('common.clear'), () => pickModels([], false)),
+  );
   const submit = h('button', {
     class: 'btn btn--primary',
     type: 'button',
-    text: existing ? t('common.save') : t('common.create'),
+    text: existing ? t('common.save') : t('keys.submitCreate'),
   });
+  const formError = h('div', { class: 'note note--error', hidden: true });
+  const expiryAt = () => {
+    if (expiryMode.value !== 'date') return null;
+    if (!expiryDate.value) return null;
+    if (originalExpiryDate !== '' && expiryDate.value === originalExpiryDate) return existing.expires_at;
+    return new Date(expiryDate.value + 'T23:59:59').getTime();
+  };
   submit.addEventListener('click', async () => {
     if (submit.disabled) return;
+    nameError.hidden = true;
+    formError.hidden = true;
+    if (name.value.trim() === '') {
+      nameError.hidden = false;
+      name.focus();
+      return;
+    }
     submit.disabled = true;
     const payload = {
       name: name.value.trim(),
       limit_window: windowSelect.value,
       limit_requests: windowSelect.value === 'unlimited' || requestLimit.value === '' ? null : Number(requestLimit.value),
       limit_tokens: windowSelect.value === 'unlimited' || tokenLimit.value === '' ? null : Number(tokenLimit.value),
-      models: selected.size === 0 ? null : [...selected],
+      expires_at: expiryAt(),
+      models: unrestricted ? null : [...selected],
     };
-    if (!existing || expiryChanged) {
-      payload.expires_in_days = expirySelect.value === 'never' || expirySelect.value === 'keep' ? null : Number(expirySelect.value);
-    }
     try {
       if (existing) {
-        const result = await api(`/api/panel/keys/${encodeURIComponent(existing.id)}`, { method: 'PATCH', body: payload });
-        state.keys = await api('/api/panel/keys');
+        const result = await api('/api/panel/keys/' + encodeURIComponent(existing.id), { method: 'PATCH', body: payload });
+        replaceKey(result.key);
         closeModal();
         toast(t('toast.keyUpdated'));
-        void result;
         renderKeys();
       } else {
         const result = await api('/api/panel/keys', { method: 'POST', body: payload });
-        state.keys = await api('/api/panel/keys');
+        state.keys.keys.unshift(result.key);
         closeModal();
         toast(t('toast.keyCreated'));
         showSecret(result.secret, result.key.name);
         renderKeys();
       }
     } catch (error) {
-      toast(error.message, 'error');
+      formError.textContent = error.message;
+      formError.hidden = false;
       submit.disabled = false;
     }
   });
-  openModal(existing ? t('keys.title') : t('keys.create'), h('div', { class: 'stack' },
-    field(t('keys.name'), name),
-    h('div', { class: 'grid grid--2' },
-      field(t('keys.expiry'), expirySelect),
-      field(t('keys.window'), windowSelect),
+  openModal(existing ? t('keys.editTitle') : t('keys.create'), h('div', { class: 'stack' },
+    field(t('keys.name'), name, t('keys.nameHint')),
+    nameError,
+    field(t('keys.window'), windowSelect, t('keys.limitWindowHint')),
+    tokenField,
+    requestField,
+    field(t('keys.expiry'), expiryMode),
+    expiryField,
+    expiryNote,
+    h('div', { class: 'stack' },
+      h('div', { class: 'field__label', text: t('keys.models') }),
+      quickPicks,
+      modelPills,
+      h('span', { class: 'field__hint', text: t('keys.modelsHint') }),
     ),
-    h('div', { class: 'grid grid--2' },
-      field(t('keys.limitRequests'), requestLimit),
-      field(t('keys.limitTokens'), tokenLimit),
-    ),
-    h('div', { class: 'tiny muted', text: t('keys.limitHint') }),
-    field(t('keys.models'), modelPills, t('keys.modelsHint')),
+    formError,
     h('div', { class: 'row row--right' },
       h('button', { class: 'btn btn--secondary', type: 'button', text: t('common.cancel'), on: { click: closeModal } }),
       submit,
@@ -1331,6 +1398,11 @@ function showSecret(secret, name) {
   ));
 }
 
+function replaceKey(key) {
+  const index = state.keys.keys.findIndex((entry) => entry.id === key.id);
+  if (index >= 0) state.keys.keys[index] = key;
+}
+
 function confirmDelete(key) {
   confirmAction({
     title: t('keys.deleteTitle'),
@@ -1339,7 +1411,7 @@ function confirmDelete(key) {
     danger: true,
     action: async () => {
       await api(`/api/panel/keys/${encodeURIComponent(key.id)}`, { method: 'DELETE' });
-      state.keys = await api('/api/panel/keys');
+      state.keys.keys = state.keys.keys.filter((entry) => entry.id !== key.id);
       toast(t('toast.keyDeleted'));
       renderKeys();
     },
@@ -1354,7 +1426,7 @@ function confirmRotate(key) {
     keepOpen: true,
     action: async () => {
       const result = await api(`/api/panel/keys/${encodeURIComponent(key.id)}/rotate`, { method: 'POST', body: {} });
-      state.keys = await api('/api/panel/keys');
+      replaceKey(result.key);
       toast(t('toast.keyRotated'));
       renderKeys();
       showSecret(result.secret, result.key.name);
@@ -1384,14 +1456,26 @@ window.addEventListener('hashchange', () => {
 
 async function boot() {
   loadStoredCurrency();
-  state.fallback = await fetch('/locales/en.json', { credentials: 'same-origin' }).then((response) => response.json()).catch(() => ({}));
-  await loadLocale(initialLocale(), false);
-  try {
-    await loadSession();
-  } catch (error) {
-    toast(error.message, 'error');
-    state.session = signedOutSession();
+  state.bootstrap = bootstrapData;
+  state.summaries = bootstrapData?.ranges ?? {};
+  state.range = bootstrapData?.range ?? '7d';
+  state.session = bootstrapData?.session ?? null;
+  state.keys = bootstrapData?.keys ?? null;
+  state.models = bootstrapData?.models ?? null;
+  state.fallback = bootstrapData?.locale?.messages ?? {};
+  if (!bootstrapData) {
+    state.fallback = await fetch('/locales/en.json', { credentials: 'same-origin' }).then((response) => response.json()).catch(() => ({}));
   }
+  await loadLocale(bootstrapData?.locale?.code ?? initialLocale(), false);
+  if (state.session === null) {
+    try {
+      await loadSession();
+    } catch (error) {
+      toast(error.message, 'error');
+      state.session = signedOutSession();
+    }
+  }
+  markNav(document.body.dataset.page === 'models' ? 'models' : currentRoute());
   const params = new URLSearchParams(location.search);
   if (params.has('signed_in')) {
     toast(t('signin.signedIn'));
@@ -1400,8 +1484,14 @@ async function boot() {
     const query = params.toString();
     history.replaceState(null, '', `${location.pathname}${query ? `?${query}` : ''}${location.hash}`);
   }
+  if (document.body.dataset.page === 'models') {
+    renderAccountBadge();
+    return;
+  }
   await render();
-  if (state.currency !== 'USD') loadRates().then((available) => { if (available) render(); });
+  if (state.currency !== 'USD' && document.body.dataset.page !== 'models') {
+    loadRates().then((available) => { if (available) render(); });
+  }
 }
 
 boot();

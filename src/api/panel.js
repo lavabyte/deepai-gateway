@@ -3,7 +3,7 @@ import { errorJson, json } from '../http/respond.js';
 import { stmt, transaction } from '../db.js';
 import { insertKey, keyCount, newKey, WINDOWS } from '../keys.js';
 import { integerInRange, isPlainObject } from '../util.js';
-import { publicModel } from '../upstream/catalog.js';
+import { displayName, publicModel } from '../upstream/catalog.js';
 import { ApiError, apiError } from './errors.js';
 import { assertSameOrigin, panelKey, requireSession } from './shared.js';
 import { estimateUsageUsd } from '../pricing.js';
@@ -72,6 +72,12 @@ export function registerPanelRoutes(router, context) {
   }));
 
   router.get('/api/panel/keys', wrap(async ({ res, session }) => {
+    if (catalog.snapshot() === null) {
+      try {
+        await catalog.warm();
+      } catch {
+      }
+    }
     json(res, 200, keyList(db, catalog, config, session.user));
   }));
 
@@ -91,6 +97,7 @@ export function registerPanelRoutes(router, context) {
     }
     json(res, 200, {
       models: models.map((model) => publicModel(model, catalog.fetchedAt)),
+      usage: session === null ? null : monthlyModelUsage(db, session.user.id),
       fetched_at: catalog.fetchedAt,
       base_url: config.publicUrl,
       reasoning_levels: ['none', 'low', 'medium', 'high'],
@@ -213,7 +220,7 @@ function summary(db, catalog, config, upstream, user, range, sessionExpiresAt = 
     estimated_usd: estimateUsageUsd(row),
   }));
   const estimatedUsd = models.reduce((total, model) => total + (model.estimated_usd ?? 0), 0);
-  models.splice(12);
+  models.splice(15);
 
   const recent = stmt(db, `SELECT id, endpoint, model, status, ok, streamed, total_tokens,
     duration_ms, first_token_ms, created_at, key_name, error_code FROM usage
@@ -283,12 +290,53 @@ function summary(db, catalog, config, upstream, user, range, sessionExpiresAt = 
   };
 }
 
+export function panelBootstrap(db, catalog, config, upstream, session) {
+  const signedIn = session !== null;
+  const summaries = {};
+  let full = null;
+  if (signedIn) {
+    for (const name of Object.keys(RANGES)) {
+      const data = summary(db, catalog, config, upstream, session.user, RANGES[name], session.expiresAt);
+      if (name === '7d') full = data;
+      summaries[name] = {
+        range: data.range,
+        since: data.since,
+        totals: data.totals,
+        series: data.series,
+        models: data.models,
+        keys: data.keys,
+        catalog: data.catalog,
+      };
+    }
+  }
+  const snapshot = catalog.snapshot() ?? [];
+  return {
+    signedIn,
+    session: signedIn
+      ? { signedIn: true, user: session.user, expiresAt: session.expiresAt }
+      : { signedIn: false },
+    account: full?.account ?? null,
+    server: full?.server ?? null,
+    limits: full?.limits ?? null,
+    catalog: full?.catalog ?? { models: snapshot.length, fetched_at: catalog.fetchedAt || null },
+    range: '7d',
+    ranges: summaries,
+    recent: full?.recent ?? [],
+    keys: signedIn ? keyList(db, catalog, config, session.user) : null,
+    models: snapshot.length === 0 ? null : {
+      models: snapshot.map((model) => publicModel(model, catalog.fetchedAt)),
+      usage: signedIn ? monthlyModelUsage(db, session.user.id) : null,
+      fetched_at: catalog.fetchedAt || null,
+    },
+  };
+}
+
 function keyList(db, catalog, config, user) {
   const rows = stmt(db, 'SELECT * FROM api_keys WHERE user_id = ? ORDER BY created_at DESC').all(user.id);
   return {
     keys: rows.map((row) => panelKey(db, row)),
     max: config.limits.maxKeys,
-    models: (catalog.snapshot() ?? []).map((model) => ({ id: model.id, name: model.name, premier: model.premier })),
+    models: (catalog.snapshot() ?? []).map((model) => ({ id: model.id, name: displayName(model), premier: model.premier })),
     base_url: config.publicUrl,
   };
 }
@@ -299,7 +347,7 @@ function createKey(db, catalog, config, user, body) {
     throw apiError(400, 'key_limit_reached', `This account may hold at most ${config.limits.maxKeys} keys.`);
   }
   const name = keyName(body.name);
-  const expiresAt = expiry(body.expires_in_days);
+  const expiresAt = expiryFromBody(body);
   const limitWindow = windowValue(body.limit_window, 'unlimited');
   const limitRequests = optionalLimit(body.limit_requests, 'limit_requests');
   const limitTokens = optionalLimit(body.limit_tokens, 'limit_tokens');
@@ -342,7 +390,7 @@ function updateKey(db, catalog, user, id, body) {
     addUpdate('limit_requests', requests);
     addUpdate('limit_tokens', tokens);
   }
-  if (body.expires_in_days !== undefined) addUpdate('expires_at', expiry(body.expires_in_days));
+  if (body.expires_in_days !== undefined || body.expires_at !== undefined) addUpdate('expires_at', expiryFromBody(body));
   if (body.models !== undefined) {
     const models = modelChoice(catalog, body.models);
     addUpdate('models_restricted', models === null ? 0 : 1);
@@ -369,11 +417,36 @@ function keyName(value) {
   return name;
 }
 
+function expiryFromBody(body) {
+  if (body.expires_at !== undefined) return absoluteExpiry(body.expires_at);
+  return expiry(body.expires_in_days);
+}
+
+function absoluteExpiry(value) {
+  if (value === undefined || value === null || value === 'never' || value === '') return null;
+  const timestamp = Number(value);
+  if (!Number.isFinite(timestamp) || timestamp < 0 || timestamp > Date.now() + 3_650 * 86_400_000) {
+    throw apiError(400, 'invalid_request', 'Expiry must be a timestamp within the next 3650 days, or never.');
+  }
+  return Math.trunc(timestamp);
+}
+
 function expiry(value) {
   if (value === undefined || value === null || value === 'never' || value === '') return null;
   const days = integerInRange(Number(value), 1, 3_650);
   if (days === undefined) throw apiError(400, 'invalid_request', 'Expiry must be between 1 and 3650 days, or never.');
   return Date.now() + days * 86_400_000;
+}
+
+export function monthlyModelUsage(db, userId) {
+  const start = new Date();
+  start.setDate(1);
+  start.setHours(0, 0, 0, 0);
+  const rows = stmt(db, `SELECT model, COALESCE(SUM(total_tokens), 0) AS tokens
+    FROM usage WHERE user_id = ? AND created_at >= ? GROUP BY model`).all(userId, start.getTime());
+  const usage = {};
+  for (const row of rows) usage[String(row.model)] = Number(row.tokens) || 0;
+  return usage;
 }
 
 function windowValue(value, fallback) {
@@ -407,5 +480,5 @@ function modelChoice(catalog, value) {
     if (typeof id !== 'string' || !known.has(id)) throw apiError(400, 'invalid_request', 'Unknown model in `models`.');
     if (!chosen.includes(id)) chosen.push(id);
   }
-  return chosen.length === 0 ? null : chosen;
+  return chosen;
 }

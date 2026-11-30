@@ -152,7 +152,7 @@ The callback port is the gateway's listening port when it is between 1024 and
 reachable when you bind to a privileged port. A direct callback over plain
 HTTP is only appropriate on a trusted local host; use TLS in production.
 
-## Security notes
+## Sign-in security
 
 - Storing an upstream account key is deliberate: it restores the original
   callback sign-in and lets each signed-in account use its own DeepAI quota.
@@ -178,7 +178,7 @@ curl -sS "$BASE_URL/v1/chat/completions" \
   -H "Authorization: Bearer $KEY" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "deepai-chat",
+    "model": "deepseek-v4.1-flash",
     "messages": [{"role": "user", "content": "Hello"}],
     "stream": false
   }'
@@ -197,7 +197,7 @@ curl -sS "$BASE_URL/v1/messages" \
   -H "anthropic-version: 2023-06-01" \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "deepai-chat",
+    "model": "deepseek-v4.1-flash",
     "max_tokens": 256,
     "messages": [{"role": "user", "content": "Hello"}]
   }'

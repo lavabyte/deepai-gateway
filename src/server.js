@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { loadConfig, describeConfig } from './config.js';
+import { loadConfig, describeConfig, accountAllowed } from './config.js';
 import { createLogger } from './log.js';
 import { openDatabase, getMeta, setMeta, pruneExpired, pruneUsage, optimize } from './db.js';
 import { randomToken } from './util.js';
@@ -17,10 +17,13 @@ import { Catalog, publicModel } from './upstream/catalog.js';
 import { newestUpstreamKey } from './upstream/account.js';
 import { UpstreamClient } from './upstream/client.js';
 import { registerAuthRoutes } from './auth/routes.js';
-import { registerPanelRoutes } from './api/panel.js';
+import { registerPanelRoutes, panelBootstrap, monthlyModelUsage } from './api/panel.js';
 import { registerOpenAIRoutes } from './api/openai.js';
 import { registerAnthropicRoutes } from './api/anthropic.js';
-import { renderModelsPage, modelsLocale } from './web/models-page.js';
+import { sessionCookieName, sessionFromRequest } from './auth/session.js';
+import { advertisedCallbackPort, loopbackCallbackUrl } from './auth/routes.js';
+import { renderModelsView } from './web/models-page.js';
+import { dashboardLocale, renderShell, translator } from './web/shell.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -39,7 +42,12 @@ const db = openDatabase(config.database);
 installIdentity(db, config.upstream.machineId);
 
 const assets = loadAssets(ROOT);
-const indexHtml = versionAssets(readFileSync(resolve(ROOT, 'public', 'index.html'), 'utf8'), assets.version);
+const indexTemplate = versionAssets(readFileSync(resolve(ROOT, 'public', 'index.html'), 'utf8'), assets.version);
+const LOCALE_CODES = ['en', 'pl', 'de', 'es', 'hi'];
+const localeMessages = new Map(LOCALE_CODES.map((code) => [
+  code,
+  JSON.parse(readFileSync(resolve(ROOT, 'public', 'locales', `${code}.json`), 'utf8')),
+]));
 
 const transport = createTransport({
   proxy: config.upstream.proxy,
@@ -173,7 +181,19 @@ async function handle(req, res) {
       errorJson(res, 405, 'method_not_allowed', 'The dashboard is read-only.');
       return;
     }
-    html(res, 200, indexHtml);
+    const bootstrap = await dashboardBootstrap(req);
+    const locale = bootstrap.locale.code;
+    const text = translator(bootstrap.locale.messages, localeMessages.get('en'));
+    const page = renderShell({
+      template: indexTemplate,
+      locale,
+      page: 'dashboard',
+      title: 'DeepAI Gateway',
+      session: bootstrap.session,
+      bootstrap,
+      text,
+    });
+    html(res, 200, page);
     return;
   }
 
@@ -197,7 +217,9 @@ async function handle(req, res) {
 }
 
 async function serveModels(res, req) {
-  const locale = modelsLocale(req.headers.cookie, req.headers['accept-language']);
+  const locale = dashboardLocale(req.headers.cookie, req.headers['accept-language']);
+  const text = translator(localeMessages.get(locale) ?? localeMessages.get('en'), localeMessages.get('en'));
+  const session = currentSession(req);
   let models = [];
   let failure = null;
   try {
@@ -207,14 +229,64 @@ async function serveModels(res, req) {
     failure = error?.code ?? 'upstream_error';
     logger.warn(`models page: ${error?.message ?? error}`);
   }
-  const page = renderModelsPage({
+  const sessionData = sessionPayload(session, req);
+  const bootstrap = {
+    signedIn: session !== null,
+    session: sessionData,
+    locale: { code: locale, messages: localeMessages.get(locale) ?? localeMessages.get('en') },
+  };
+  const view = renderModelsView({
     models,
     locale,
+    text,
     version: config.version,
     fetchedAt: catalog.fetchedAt,
     error: failure,
+    signedIn: session !== null,
+    usage: session === null ? null : monthlyModelUsage(db, session.user.id),
   });
-  html(res, failure === null ? 200 : 503, versionAssets(page, assets.version));
+  const page = renderShell({
+    template: indexTemplate,
+    locale,
+    page: 'models',
+    title: `${text('models.title')} · DeepAI Gateway`,
+    session: sessionData,
+    bootstrap,
+    pills: models.map((model) => ({ id: model.id, name: model.display_name ?? model.name })),
+    view,
+    text,
+  });
+  html(res, failure === null ? 200 : 503, page);
+}
+
+async function dashboardBootstrap(req) {
+  const session = currentSession(req);
+  const locale = dashboardLocale(req.headers.cookie, req.headers['accept-language']);
+  const data = panelBootstrap(db, catalog, config, upstream, session);
+  data.session = sessionPayload(session, req);
+  data.locale = { code: locale, messages: localeMessages.get(locale) ?? localeMessages.get('en') };
+  return data;
+}
+
+function currentSession(req) {
+  const session = sessionFromRequest(db, req, Date.now(), sessionCookieName(config.cookieSecure));
+  if (session === null) return null;
+  return accountAllowed(config, session.user.email) ? session : null;
+}
+
+function sessionPayload(session, req) {
+  const callbackUrl = loopbackCallbackUrl(advertisedCallbackPort(Number(req.socket?.localPort) || config.port));
+  const signedIn = session !== null;
+  return {
+    signedIn,
+    user: signedIn ? session.user : null,
+    expiresAt: signedIn ? session.expiresAt : null,
+    callbackUrl,
+    allowlist: config.auth.allowedAccounts.size > 0 || config.auth.allowedDomains.size > 0,
+    upstreamConfigured: config.upstream.keys.length > 0 || session?.user.hasUpstreamKey === true,
+    baseUrl: config.publicUrl,
+    version: config.version,
+  };
 }
 
 function versionAssets(markup, version) {

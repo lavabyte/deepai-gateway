@@ -33,7 +33,7 @@ export function normalizeModel(raw) {
       : ['text'],
     contextWindow: Number.isFinite(contextWindow) && contextWindow > 0 ? Math.trunc(contextWindow) : null,
     maxTokens: Number.isFinite(maxTokens) && maxTokens > 0 ? Math.trunc(maxTokens) : null,
-    premier: raw.premier === true ? true : raw.premier === false ? false : null,
+    premier: raw.premier === true,
     api: raw.api === 'openai-responses' ? 'openai-responses' : 'openai-completions',
     theosPerRequest: price === null || price === undefined ? null : String(price).slice(0, 40),
     description: typeof raw.description === 'string' ? raw.description.slice(0, 600) : '',
@@ -52,20 +52,31 @@ export function displayName(model) {
 }
 
 export function publicModel(model, fetchedAt) {
+  const rate = rateLabel(model);
   return {
     id: model.id,
     object: 'model',
     created: Math.floor((fetchedAt || Date.now()) / 1000),
     owned_by: 'deepai',
-    name: displayName(model),
+    name: model.name,
     display_name: displayName(model),
+    premier: model.premier,
+    tier: model.premier ? 'premier' : 'free',
+    api: model.api,
+    input: model.input,
+    inputModalities: model.input,
+    outputModalities: ['text'],
+    output_modalities: ['text'],
+    reasoning: model.reasoning,
+    reasoningLevels: model.reasoning ? REASONING_LEVELS : [],
+    reasoning_levels: model.reasoning ? REASONING_LEVELS : [],
     context_window: model.contextWindow,
     contextWindow: model.contextWindow,
+    max_output_tokens: model.maxTokens,
     maxTokens: model.maxTokens,
-    tier: model.premier === false ? 'free' : model.premier === true ? 'premier' : 'unknown',
-    inputModalities: model.input,
-    reasoning: model.reasoning,
-    rateLabel: rateLabel(model),
+    theosPerRequest: model.theosPerRequest,
+    rate_label: rate,
+    rateLabel: rate,
     description: model.description,
   };
 }

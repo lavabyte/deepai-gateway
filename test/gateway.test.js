@@ -231,6 +231,11 @@ describe('gateway integration', () => {
     const models = await panel('/api/panel/models');
     assert.equal(models.status, 200);
     assert.ok(models.body.models.some((model) => model.id === 'stub-chat'));
+    const chat = models.body.models.find((model) => model.id === 'stub-chat');
+    assert.equal(chat.premier, false);
+    assert.equal(chat.tier, 'free');
+    assert.equal(chat.theosPerRequest, '0');
+    assert.equal(models.body.usage['deepseek-v4.1-flash'], 10);
   });
 
   test('panel summary rejects prototype range names', async () => {
@@ -255,9 +260,19 @@ describe('gateway integration', () => {
     assert.equal(patched.body.key.limit_requests, 50);
     assert.equal(patched.body.key.limit_tokens, 50000);
 
-    const unrestricted = await panel(`/api/panel/keys/${apiKeyId}`, 'PATCH', { models: [] });
+    const unrestricted = await panel(`/api/panel/keys/${apiKeyId}`, 'PATCH', { models: null });
     assert.equal(unrestricted.status, 200);
     assert.equal(unrestricted.body.key.models_restricted, false);
+
+    const restrictedNone = await panel(`/api/panel/keys/${apiKeyId}`, 'PATCH', { models: [] });
+    assert.equal(restrictedNone.status, 200);
+    assert.equal(restrictedNone.body.key.models_restricted, true);
+    assert.deepEqual(restrictedNone.body.key.allowed_models, []);
+
+    const expiresAt = Date.now() + 86_400_000;
+    const dated = await panel(`/api/panel/keys/${apiKeyId}`, 'PATCH', { expires_at: expiresAt });
+    assert.equal(dated.status, 200);
+    assert.equal(dated.body.key.expires_at, expiresAt);
 
     const rotated = await panel(`/api/panel/keys/${apiKeyId}/rotate`, 'POST', {});
     assert.equal(rotated.status, 200);
@@ -285,6 +300,35 @@ describe('gateway integration', () => {
     assert.equal(typeof anthropic.body.has_more, 'boolean');
   });
 
+  test('dashboard embeds summaries and key data', async () => {
+    const response = await fetch(`${baseUrl}/`, {
+      headers: { cookie: `${SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    assert.match(text, /data-page="dashboard"/);
+    assert.match(text, /href="\/models"/);
+    assert.doesNotMatch(text, /<!--view-->/);
+    const match = /<script id="dashboard-bootstrap" type="application\/json">([\s\S]*?)<\/script>/.exec(text);
+    assert.ok(match);
+    assert.doesNotMatch(match[1], /<\/script/i);
+    const data = JSON.parse(match[1]);
+    assert.equal(data.signedIn, true);
+    assert.equal(data.range, '7d');
+    assert.deepEqual(Object.keys(data.ranges).sort(), ['1d', '30d', '7d', '90d']);
+    assert.ok(data.keys.keys.length >= 1);
+    assert.ok(data.models.models.length > 0);
+    assert.ok(Object.hasOwn(data.account, 'balance'));
+
+    const anonymous = await fetch(`${baseUrl}/`);
+    assert.equal(anonymous.status, 200);
+    const anonymousMatch = /<script id="dashboard-bootstrap" type="application\/json">([\s\S]*?)<\/script>/.exec(await anonymous.text());
+    assert.ok(anonymousMatch);
+    const anonymousData = JSON.parse(anonymousMatch[1]);
+    assert.equal(anonymousData.signedIn, false);
+    assert.deepEqual(anonymousData.ranges, {});
+  });
+
   test('public model catalogue renders in both locales', async () => {
     const english = await fetch(`${baseUrl}/models`);
     assert.equal(english.status, 200);
@@ -292,6 +336,17 @@ describe('gateway integration', () => {
     assert.match(englishText, /<h1 class="page__title">Models<\/h1>/);
     assert.match(englishText, /Stub Chat/);
     assert.match(englishText, /href="\/app\.css/);
+    assert.match(englishText, /data-page="models"/);
+    assert.match(englishText, /Stub Chat[\s\S]*Stub Responses/);
+    assert.doesNotMatch(englishText, />Used</);
+
+    const signedIn = await fetch(`${baseUrl}/models`, {
+      headers: { cookie: `${SESSION_COOKIE}=${sessionToken}` },
+    });
+    assert.equal(signedIn.status, 200);
+    const signedInText = await signedIn.text();
+    assert.match(signedInText, />Used</);
+    assert.match(signedInText, /href="\/models"/);
 
     const polish = await fetch(`${baseUrl}/models`, {
       headers: { 'accept-language': 'pl-PL,pl;q=0.9' },
@@ -602,8 +657,8 @@ function stubHandler(req, res) {
   if (req.url === '/deepai_code/models') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ models: [
-      { id: 'stub-chat', name: 'Stub Chat', premier: false, contextWindow: 8192, maxTokens: 1024, api: 'openai-completions' },
-      { id: 'stub-responses', name: 'Stub Responses', premier: true, contextWindow: 16384, maxTokens: 2048, api: 'openai-responses' },
+      { id: 'stub-chat', name: 'Stub Chat', premier: false, theosPerRequest: 0, contextWindow: 8192, maxTokens: 1024, api: 'openai-completions' },
+      { id: 'stub-responses', name: 'Stub Responses', premier: true, theosPerRequest: 20, contextWindow: 16384, maxTokens: 2048, api: 'openai-responses' },
     ] }));
     return;
   }

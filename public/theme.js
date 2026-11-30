@@ -44,5 +44,4 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bindThemeToggle);
   else bindThemeToggle();
 
-  window.gatewayTheme = { current: current, apply: apply, toggle: toggle };
 })();
