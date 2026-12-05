@@ -48,9 +48,10 @@ export function config(env = process.env) {
     // Trust `X-Forwarded-*` and mark cookies `Secure` when behind TLS.
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
     /*
-     * A notice on every dashboard load pointing at the project's repository. On by
+     * A notice when the dashboard is opened, pointing at the project's repository. On by
      * default: someone running a copy should be able to find the source, issues and
-     * updates. `GITHUB_NOTICE=0` (or `false`) hides it.
+     * updates. `GITHUB_NOTICE=0` (or `false`) hides it. Switching between dashboard
+     * tabs does not count as opening it again.
      */
     githubNotice: !['0', 'false'].includes(String(env.GITHUB_NOTICE ?? '').toLowerCase()),
     /*

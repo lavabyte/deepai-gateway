@@ -2513,6 +2513,54 @@ await checkAsync('the dashboard shell names versioned assets and is never cached
   }
 });
 
+await checkAsync('the project notice opens on arrival, not on a dashboard tab switch', async () => {
+  /*
+   * The home and keys tabs are hash routes, but Models is a separate document. That
+   * made a tab click look like a fresh arrival and reopened the notice. The guard reads
+   * a one-shot marker written by the nav, and keeps a same-origin referrer as a fallback
+   * for browsers where storage is unavailable. A reload still means opening the page.
+   */
+  const vm = await import('node:vm');
+  const source = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const start = source.indexOf('const PROJECT_NOTICE_SKIP_KEY');
+  const end = source.indexOf('/**\n * Point a visitor', start);
+  assert.ok(start >= 0 && end > start, 'the notice guard must be recognizable');
+
+  const due = ({ flag = '1', referrer = '', nav = 'navigate', marker = null } = {}) => {
+    const store = new Map();
+    if (marker) store.set('deepai-gateway-project-notice-skip', marker);
+    const sandbox = {
+      URL,
+      document: { body: { dataset: flag === '1' ? { githubNotice: '1' } : {} }, referrer },
+      location: { origin: 'https://gateway.example' },
+      performance: { getEntriesByType: () => [{ type: nav }] },
+      sessionStorage: {
+        getItem: (key) => store.get(key) ?? null,
+        removeItem: (key) => store.delete(key),
+      },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(source.slice(start, end), sandbox);
+    return {
+      due: vm.runInContext('projectNoticeDue()', sandbox),
+      marker: store.get('deepai-gateway-project-notice-skip') ?? null,
+    };
+  };
+
+  assert.equal(due().due, true, 'a direct arrival opens the notice');
+  assert.equal(due({ flag: '0' }).due, false, 'GITHUB_NOTICE=0 keeps it closed');
+  assert.equal(due({ referrer: 'https://gateway.example/' }).due, false,
+    'a dashboard link is a tab switch, not an arrival');
+  assert.equal(due({ referrer: 'https://elsewhere.example/' }).due, true,
+    'coming from another site is an arrival');
+  assert.equal(due({ nav: 'reload', referrer: 'https://gateway.example/' }).due, true,
+    'reloading the page opens it again');
+  assert.equal(due({ nav: 'back_forward' }).due, false,
+    'browser history is a tab switch too');
+  assert.deepEqual(due({ marker: '1' }), { due: false, marker: null },
+    'the nav marker suppresses one load and is consumed');
+});
+
 await checkAsync('the stylesheet carries no dead classes or variables', async () => {
   /*
    * This replaces a check that pinned the order of a rule which no longer exists, and it

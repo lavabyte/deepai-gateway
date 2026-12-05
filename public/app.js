@@ -607,16 +607,57 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !$('modal').hidden) closeModal();
 });
 
+const PROJECT_NOTICE_SKIP_KEY = 'deepai-gateway-project-notice-skip';
+
+/**
+ * Whether this document load is the visitor arriving, rather than an internal switch
+ * to another dashboard tab.
+ *
+ * Home and keys are hash routes and never reload, but Models is a separate document.
+ * Without this check, clicking Models looked like a fresh visit and reopened the
+ * notice. The nav writes a one-shot session flag before a full-page tab switch, so the
+ * next document knows it was not opened from outside. A reload still counts as opening
+ * the page again, browser history traversal is a tab switch, and a same-origin referrer
+ * is a fallback when storage is unavailable.
+ */
+function projectNoticeDue() {
+  let switchedHere = false;
+  try {
+    switchedHere = sessionStorage.getItem(PROJECT_NOTICE_SKIP_KEY) === '1';
+    if (switchedHere) sessionStorage.removeItem(PROJECT_NOTICE_SKIP_KEY);
+  } catch {
+    // A browser that refuses storage can still use the referrer below.
+  }
+  if (switchedHere) return false;
+  if (document.body.dataset.githubNotice !== '1') return false;
+
+  const navigation = typeof performance !== 'undefined'
+    ? performance.getEntriesByType?.('navigation')?.[0]
+    : undefined;
+  if (navigation?.type === 'back_forward') return false;
+  if (navigation?.type === 'reload') return true;
+
+  if (document.referrer) {
+    try {
+      if (new URL(document.referrer).origin === location.origin) return false;
+    } catch {
+      // A malformed referrer is not evidence of an internal navigation.
+    }
+  }
+  return true;
+}
+
 /**
  * Point a visitor at the project's source.
  *
- * Shown on every document load, not remembered in storage: the request is a notice on
- * each open, and the server's `GITHUB_NOTICE` switch is what an operator uses to turn
- * it off. `OK`, the close button, Escape and the backdrop all dismiss it. `Open` is a
- * real link, so a popup blocker cannot swallow it, and it closes the notice behind it.
+ * Shown when a visitor arrives on a document, not when they move between the
+ * dashboard's own tabs. Dismissal is not remembered; the server's `GITHUB_NOTICE`
+ * switch is what an operator uses to turn it off. `OK`, the close button, Escape and
+ * the backdrop all dismiss it. `Open` is a real link, so a popup blocker cannot
+ * swallow it, and it closes the notice behind it.
  */
 function showProjectNotice() {
-  if (document.body.dataset.githubNotice !== '1') return;
+  if (!projectNoticeDue()) return;
 
   const body = document.createElement('div');
   body.className = 'stack';
@@ -647,6 +688,35 @@ function showProjectNotice() {
   openModal(t('projectNotice.title'), body);
   // `openModal` focuses the first button, which is `OK`; Enter dismisses rather than
   // navigating away, and Tab still reaches the repository link.
+}
+
+/*
+ * Moving between home and keys is a hash change, but Models is a separate document,
+ * and going from Models back to either of the others reloads too. Mark only an
+ * ordinary same-tab click that leaves the current path, so the next document does not
+ * mistake a dashboard tab switch for a fresh arrival. A new-tab click really is an
+ * opening and is left alone.
+ */
+for (const link of document.querySelectorAll('.brand, .nav a')) {
+  link.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0
+      || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey
+      || (link.target && link.target !== '_self')) return;
+
+    let target;
+    try {
+      target = new URL(link.href);
+    } catch {
+      return;
+    }
+    if (target.origin !== location.origin) return;
+    if (target.pathname === location.pathname && target.search === location.search) return;
+    try {
+      sessionStorage.setItem(PROJECT_NOTICE_SKIP_KEY, '1');
+    } catch {
+      // The referrer is the fallback when storage is unavailable.
+    }
+  });
 }
 
 /** Small helper to build a form field. */
