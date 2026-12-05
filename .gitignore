@@ -1,12 +1,19 @@
-.env
-.env.*
-!.env.example
+# Dependencies are vendored next to the app so the gateway runs without a
+# network install step.
 node_modules/
+npm-debug.log*
+
+# Runtime state: SQLite database, WAL sidecars and the DeepAI account file.
 data/
-*.log
 *.db
 *.db-wal
 *.db-shm
-.DS_Store
-package-lock.json
-coverage/
+
+# Local overrides.
+.env
+
+# Local database backups taken before schema migrations.
+backups/
+
+# Captured network traces: they contain credentials and session cookies.
+*.har
