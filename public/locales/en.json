@@ -18,6 +18,7 @@
   "account.refreshError.machine-required": "DeepAI could not identify the machine this gateway runs on, which is what its daily Credits grant is issued against. Set DEEPAI_MACHINE_ID for this host.",
   "account.refreshError.no-account": "This account is no longer stored. Sign in again.",
   "account.refreshError.no-key": "No DeepAI key is stored for this account. Sign in again.",
+  "account.refreshError.network-blocked": "DeepAI does not serve Code traffic from this network address (a hosting or VPN exit), so the balance cannot be read. The key is fine - run the gateway on a home connection.",
   "account.refreshError.rejected": "DeepAI refused this account key. Sign in again with a key DeepAI accepts.",
   "account.refreshError.invalidated": "DeepAI no longer accepts this key anywhere - each sign-in issues a fresh key and retires the previous one, and a newer sign-in replaced it. Sign in again.",
   "account.refreshError.unreachable": "Could not reach DeepAI to read the balance. Try again in a moment.",

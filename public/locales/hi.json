@@ -18,6 +18,7 @@
   "account.refreshError.machine-required": "DeepAI इस गेटवे वाली मशीन को पहचान नहीं सका, और दैनिक क्रेडिट उसी पर दिया जाता है। इस होस्ट के लिए DEEPAI_MACHINE_ID सेट करें।",
   "account.refreshError.no-account": "यह खाता अब सहेजा नहीं है। दोबारा साइन इन करें।",
   "account.refreshError.no-key": "इस खाते के लिए कोई DeepAI कुंजी सहेजी नहीं है। दोबारा साइन इन करें।",
+  "account.refreshError.network-blocked": "DeepAI इस नेटवर्क पते (होस्टिंग या VPN एग्ज़िट) से Code ट्रैफ़िक नहीं देता, इसलिए शेष पढ़ा नहीं जा सकता। कुंजी ठीक है - गेटवे को घरेलू कनेक्शन पर चलाएँ।",
   "account.refreshError.rejected": "DeepAI इस खाते की कुंजी अस्वीकार करता है। ऐसी कुंजी से दोबारा साइन इन करें जिसे DeepAI स्वीकार करता हो।",
   "account.refreshError.invalidated": "DeepAI अब इस कुंजी को कहीं भी स्वीकार नहीं करता - प्रत्येक साइन-इन एक नई कुंजी जारी करता है और पिछली को समाप्त कर देता है, और किसी नए साइन-इन ने इसे बदल दिया। फिर से साइन इन करें।",
   "account.refreshError.unreachable": "शेष पढ़ने के लिए DeepAI तक नहीं पहुँच सके। थोड़ी देर में फिर कोशिश करें।",

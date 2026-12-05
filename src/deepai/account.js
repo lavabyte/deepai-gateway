@@ -67,9 +67,36 @@ export async function checkKey(apiKey, signal) {
        * and answers that way rather than pretending the key is wrong. Reporting both as "the
        * key was rejected" sends the reader to change a key that was never the problem.
        */
+      /*
+       * A plain HTML 403 is not the Code lane answering about a key. It is the edge in front
+       * of it refusing the network the request came from: measured from a datacenter or Tor
+       * exit, /deepai_code/theos answers 403 text/html before any key is read, while the same
+       * key answers 200 from a residential connection. `auth_required` JSON is the lane; this
+       * is the door. Saying "the key was rejected" sends the reader to replace a key that was
+       * never looked at.
+       */
+      const contentType = allowanceResponse.headers.get('content-type') ?? '';
+      if (contentType.includes('text/html')) {
+        return {
+          ok: false,
+          reason: 'network-blocked',
+          error: 'DeepAI refused this network address before reading the key (HTML 403 from the edge)',
+        };
+      }
       const body = await allowanceResponse.json().catch(() => undefined);
       noteCheckIn(body);
       const code = typeof body?.error?.code === 'string' ? body.error.code : '';
+      /*
+       * The service names the same condition in JSON for some egress addresses. It is still
+       * about the network, not the account, so it gets the same state as the HTML refusal.
+       */
+      if (code === 'not_available') {
+        return {
+          ok: false,
+          reason: 'network-blocked',
+          error: 'DeepAI does not serve the Code lane from this network address',
+        };
+      }
       if (code === 'machine_required') {
         return { ok: false, reason: 'machine-required', error: 'DeepAI requires a machine identity' };
       }

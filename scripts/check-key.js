@@ -23,7 +23,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { API_ORIGIN, LANE_HEADERS, LANE_VERSION } from '../src/deepai/wire.js';
+import { API_ORIGIN, LANE_VERSION, codeHeaders } from '../src/deepai/wire.js';
 import { MACHINE_HEADER, machineId } from '../src/deepai/machine.js';
 
 const USAGE = `Usage: node scripts/check-key.js --stdin
@@ -88,7 +88,9 @@ if (typeof key !== 'string' || key.trim() === '') {
   process.exit(2);
 }
 
-const headers = { ...LANE_HEADERS, 'Api-Key': key, accept: 'application/json' };
+// The same headers the gateway actually sends, machine and check-in included. A diagnostic
+// that omits half of them answers a different question from the one the dashboard asked.
+const headers = { ...codeHeaders(), 'Api-Key': key, accept: 'application/json' };
 
 /** One request, reduced to what the answer means. Never touches the body of a success. */
 async function probe(label, url, init = {}) {
@@ -137,6 +139,21 @@ say('model API', identity);
 say('Code lane', lane);
 
 console.log('');
+
+/*
+ * A datacenter or VPN exit is refused by the edge before the key is read. It is the one
+ * refusal that a fresh sign-in cannot fix, and the one most likely to be mistaken for one:
+ * the browser login works (the exchange endpoint answers), then every allowance read sees a
+ * plain 403 page. Name it instead of sending the reader back to the sign-in page.
+ */
+const edgeRefused = allowance.code === 'not_available'
+  || ((allowance.status === 401 || allowance.status === 403) && /<html[\s>]/i.test(allowance.text));
+if (edgeRefused) {
+  console.log('VERDICT: DeepAI refused this network address before reading the key.');
+  console.log('  The key is not the problem. Run the gateway on a home connection, or give');
+  console.log('  its upstream traffic a residential egress; a hosting or VPN address is refused.');
+  process.exit(1);
+}
 
 if (allowance.status === 426 || lane.status === 426) {
   console.log('VERDICT: the gateway lane revision is retired.');

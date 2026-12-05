@@ -1188,6 +1188,20 @@ every account it serves. A second database is a second machine, and gets its own
 
 `npm run check-key` prints the value being sent.
 
+## When DeepAI answers 401 not_available or a plain 403 page
+
+DeepAI serves the Code lane from residential and mobile network exits. A gateway on a VPS,
+a container platform, or another datacenter address can complete the browser sign-in - the
+exchange endpoint answers - and then have every allowance read refused *before the key is
+read*: either a 401 with the JSON code not_available, or a plain 403 HTML page from the
+edge. The dashboard reports this as network-blocked, not as a rejected key, because a fresh
+sign-in produces exactly the same answer.
+
+This is a property of the network the request leaves from, not of the account or the
+gateway. Run the gateway on a home connection; a small always-on home server behind a
+Cloudflare Tunnel is enough. The check-key command names this case explicitly when it sees
+it.
+
 ## When DeepAI answers 426
 
 A `426 Upgrade Required` on `/v1/*` is not about the gateway's version. DeepAI reads one

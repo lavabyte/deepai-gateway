@@ -3395,7 +3395,7 @@ await checkAsync('a balance that was never read does not look like one that was'
   // --- A refusal is translated, whatever the server's wording was.
   const error = (result) => vm.runInContext(`refreshError(${JSON.stringify(result)})`, read.sandbox);
   for (const code of ['rejected', 'invalidated', 'lane-outdated', 'unreachable', 'http', 'no-key', 'no-account',
-    'machine-required', 'social-login-required', 'code-access-missing']) {
+    'machine-required', 'social-login-required', 'code-access-missing', 'network-blocked']) {
     const shown = error({ code, error: 'internal english sentence' });
     assert.equal(shown, LOCALES.en[`account.refreshError.${code}`], `${code} must be translated`);
     assert.ok(!shown.includes('internal english sentence'), `${code} must not leak the server wording`);
@@ -3506,6 +3506,34 @@ await checkAsync('a retired key is told apart from a lane the key still owns', a
       : Promise.reject(new Error('network down')));
     const silentWitness = await checkKey('unwitnessed-key', AbortSignal.timeout(5000));
     assert.equal(silentWitness.reason, 'rejected', 'no witness means the old wording, not a guess');
+
+    /*
+     * A hosted gateway can complete the browser sign-in and still be refused by the edge
+     * before any key is read: measured from a datacenter or Tor exit, the same key that reads
+     * 200 from a home connection gets a plain HTML 403 here. It is not a key refusal, and
+     * saying it is sends the reader to sign in again for no reason.
+     */
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).includes('/deepai_code/theos'),
+        'an edge refusal is final; the site witness is not asked');
+      return new Response('<html><head><title>403 Forbidden</title></head></html>', {
+        status: 403, headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    };
+    const edgeRefusal = await checkKey('hosted-key', AbortSignal.timeout(5000));
+    assert.equal(edgeRefusal.ok, false);
+    assert.equal(edgeRefusal.reason, 'network-blocked',
+      'a plain HTML 403 describes the network, not the key');
+
+    // The same condition comes back as JSON from some egress addresses.
+    globalThis.fetch = async (url) => {
+      assert.ok(String(url).includes('/deepai_code/theos'));
+      return answer(401, { error: { code: 'not_available' } });
+    };
+    const noRoute = await checkKey('hosted-key', AbortSignal.timeout(5000));
+    assert.equal(noRoute.ok, false);
+    assert.equal(noRoute.reason, 'network-blocked',
+      'not_available is about the route, not the account');
   } finally {
     globalThis.fetch = realFetch;
   }
