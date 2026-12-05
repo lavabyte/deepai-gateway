@@ -3394,7 +3394,8 @@ await checkAsync('a balance that was never read does not look like one that was'
 
   // --- A refusal is translated, whatever the server's wording was.
   const error = (result) => vm.runInContext(`refreshError(${JSON.stringify(result)})`, read.sandbox);
-  for (const code of ['rejected', 'invalidated', 'lane-outdated', 'unreachable', 'http', 'no-key', 'no-account']) {
+  for (const code of ['rejected', 'invalidated', 'lane-outdated', 'unreachable', 'http', 'no-key', 'no-account',
+    'machine-required', 'social-login-required', 'code-access-missing']) {
     const shown = error({ code, error: 'internal english sentence' });
     assert.equal(shown, LOCALES.en[`account.refreshError.${code}`], `${code} must be translated`);
     assert.ok(!shown.includes('internal english sentence'), `${code} must not leak the server wording`);
@@ -3417,8 +3418,9 @@ await checkAsync('a balance that was never read does not look like one that was'
     'and reports a failure in the visitor\'s language');
   assert.match(app, /toast\(failureMessage\(error\), 'error'\)/, 'other failures go through the same translator');
   assert.match(app, /function failureMessage\(error\)/, 'through one translator for both shapes of failure');
-  assert.match(app, /if \(error\?\.code !== undefined\) return refreshError\(\{ code: error\.code \}\)/,
-    'which prefers the code over the server wording');
+  assert.match(app, /const translated = t\(key\);\n    if \(translated !== key\) return translated;/,
+    'which prefers a translated code over the server wording');
+  assert.match(app, /return t\('error\.signin'\)/, 'and calls an unknown sign-in failure a sign-in failure');
   assert.match(app, /this\.code = code/, 'and the code survives being thrown');
   // The callback completion is the only sign-in left, and it ends the same way.
   const at = app.indexOf("api('/login/complete'");
@@ -3431,6 +3433,19 @@ await checkAsync('a balance that was never read does not look like one that was'
     'the server sentence must not reach the screen at all');
   // No result at all is the request itself having failed, which is the unreachable case.
   assert.equal(error(undefined), LOCALES.en['account.refreshError.unreachable']);
+
+  /*
+   * A sign-in failure is not a refresh failure. An unknown code used to fall through to
+   * `error.refresh` ("Could not refresh"), which named the wrong operation and made a 403
+   * on the login request look like a balance problem.
+   */
+  const signInError = (failure) => vm.runInContext(`failureMessage(${JSON.stringify(failure)})`, read.sandbox);
+  assert.equal(signInError({ code: 'brand-new', message: 'internal sentence' }),
+    LOCALES.en['error.signin'], 'an unknown sign-in code gets the sign-in fallback');
+  assert.equal(signInError({ message: 'network down' }), LOCALES.en['error.signin'],
+    'a request with no code gets the sign-in fallback too');
+  assert.ok(!signInError({ code: 'brand-new', message: 'internal sentence' }).includes('internal sentence'),
+    'the server sentence must not reach a sign-in toast');
 });
 
 await checkAsync('a retired key is told apart from a lane the key still owns', async () => {
@@ -7275,6 +7290,53 @@ await checkAsync('a password account is refused by name, and the reason stays on
   }
 });
 
+await checkAsync('concurrent allowance reads share one upstream call', async () => {
+  /*
+   * The dashboard can ask for the same account twice at once - its first load and a manual
+   * refresh, or two tabs. Two independent reads used to race: the slower refusal could
+   * overwrite the balance the faster success had just stored, which is how a signed-in
+   * dashboard could lose its balance. The callers must share one read, not just serialize.
+   */
+  const { openDatabase } = await import('../src/db.js');
+  const { readAccount, saveAccount } = await import('../src/store.js');
+  const { refreshAllowance } = await import('../src/api/admin.js');
+  const db = openDatabase(':memory:');
+  saveAccount(db, { apiKey: 'race-key', username: 'race-user', isPro: false });
+
+  const realFetch = globalThis.fetch;
+  let reads = 0;
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const json = (body) => new Response(JSON.stringify(body), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+  globalThis.fetch = async (url) => {
+    const target = String(url);
+    if (target.includes('/deepai_code/theos')) {
+      reads += 1;
+      await gate;
+      return json({ enabled: true, balance: '4.00000', granted: '10.00000' });
+    }
+    if (target.includes('/get_usage_summary')) return json({ is_authenticated: true, is_pro: false });
+    throw new Error(`unexpected upstream: ${target}`);
+  };
+  try {
+    const first = refreshAllowance(db, { log: () => {} }, 'race-user');
+    const second = refreshAllowance(db, { log: () => {} }, 'race-user');
+    assert.equal(first, second, 'the second caller joins the read already in flight');
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(reads, 1, 'DeepAI is asked once, not once per caller');
+    assert.equal(a.ok, true);
+    assert.equal(b.ok, true);
+    assert.equal(readAccount(db, 'race-user').allowance.balance, '4.00000',
+      'the shared success leaves the balance on the account');
+  } finally {
+    globalThis.fetch = realFetch;
+    db.close();
+  }
+});
+
 await checkAsync('the lane check-in mark is kept and sent back while it is fresh', async () => {
   /*
    * Read out of the app: `/deepai_code/theos` is a check-in, and its answer carries
@@ -7405,14 +7467,8 @@ await checkAsync('a sign-in whose key did not land is not reported as a sign-in'
       const state3 = new URL(start3.url).searchParams.get('state');
       const healed = await complete({ url: `http://127.0.0.1:8080/callback?code=c3&state=${state3}` });
       assert.equal((await healed.json()).ok, true, 'a writable database signs in again');
-      /*
-       * `completeLogin` starts an allowance refresh and does not wait for it. The stub answers
-       * it a tick later, and closing the database first turns a passing test into a crash from
-       * a promise nobody holds - so the three refreshes are given time to land before the
-       * handle goes away. The database is not closed here at all: this is an in-memory one and
-       * the process ends shortly, which is cheaper than racing three background calls.
-       */
-      await new Promise((resolve) => setTimeout(resolve, 300));
+      // The sign-in path no longer starts its own allowance read; the dashboard asks for one
+      // when it loads. Nothing asynchronous is left holding this in-memory database open.
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -8356,6 +8412,48 @@ await checkAsync('a cross-origin API mutation is refused before it can act', asy
   });
   assert.equal(wrongScheme.status, 403, 'a scheme mismatch is a different origin');
   assert.equal((await wrongScheme.json()).code, 'cross_origin_refused');
+
+    /*
+     * A TLS terminator is not the browser, but it is the only thing that knows the browser
+     * used https: Express sees the plain-HTTP hop unless it trusts the proxy. The guard reads
+     * X-Forwarded-Proto directly so a deployment that forgot TRUST_PROXY can still sign in.
+     */
+    const forwardedScheme = await fetch(`${base}/api/login/complete`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: `https://127.0.0.1:${port}`,
+        'x-forwarded-proto': 'https',
+      },
+      body: '{}',
+    });
+    assert.notEqual(forwardedScheme.status, 403,
+      'a TLS proxy\'s scheme must match the browser origin, not the socket');
+
+    // The header is still a claim that has to agree with Origin: forwarding http does not
+    // let an https page through.
+    const forwardedHttp = await fetch(`${base}/api/login/complete`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: `https://127.0.0.1:${port}`,
+        'x-forwarded-proto': 'http',
+      },
+      body: '{}',
+    });
+    assert.equal(forwardedHttp.status, 403, 'a forwarded scheme still has to match');
+
+    // A chain is appended to, so the first value is the one the browser used.
+    const forwardedChain = await fetch(`${base}/api/login/complete`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: `https://127.0.0.1:${port}`,
+        'x-forwarded-proto': 'https, http',
+      },
+      body: '{}',
+    });
+    assert.notEqual(forwardedChain.status, 403, 'the first forwarded scheme is the browser\'s');
 
     // A request with no Origin at all is a script or a server, and is allowed through.
     const plain = await fetch(`${base}/api/login/complete`, {

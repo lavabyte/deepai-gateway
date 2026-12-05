@@ -121,6 +121,25 @@ const isJsonSurface = (path) => {
   return isApiPath(lower) || lower === '/v1' || lower.startsWith('/v1/');
 };
 
+/**
+ * The scheme the browser used, including a header from a TLS-terminating proxy.
+ *
+ * `req.protocol` reflects `X-Forwarded-Proto` only when Express trusts the proxy. A
+ * deployment behind Cloudflare that had not set `TRUST_PROXY=1` therefore saw `http`
+ * here while the browser's `Origin` said `https`, and the cross-origin guard refused
+ * every sign-in with a 403. Reading the header directly is safe for this comparison:
+ * a page cannot set it, and the request still has to name this exact host. It is not
+ * used for addresses or cookies, which remain gated by `TRUST_PROXY`.
+ */
+function browserProtocol(req) {
+  const forwarded = req.get('x-forwarded-proto');
+  if (typeof forwarded === 'string') {
+    const first = forwarded.split(',')[0].trim().toLowerCase();
+    if (first === 'https' || first === 'http') return first;
+  }
+  return req.protocol;
+}
+
   /*
  * Admit only a fixed number of JSON requests at a time.
  *
@@ -209,10 +228,10 @@ app.use('/api/login/complete', express.json({ limit: LOGIN_BODY_LIMIT }));
     /*
      * The scheme is part of the origin: an `http://gateway` page posting to
      * `https://gateway` is cross-origin, and comparing only the host let it through.
-     * `req.protocol` follows `X-Forwarded-Proto` when the proxy is trusted, so a gateway
-     * behind TLS termination compares the scheme the browser actually used.
+     * The browser's scheme is taken from `X-Forwarded-Proto` as well, because a TLS
+     * terminator should not make this gateway refuse its own sign-in page.
      */
-    if (parsed.protocol !== `${req.protocol}:` || parsed.host !== req.get('host')) {
+    if (parsed.protocol !== `${browserProtocol(req)}:` || parsed.host !== req.get('host')) {
       return res.status(403).json({ ok: false, error: 'Cross-origin request refused.', code: 'cross_origin_refused' });
     }
     return next();

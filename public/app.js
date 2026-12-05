@@ -1534,19 +1534,25 @@ async function afterSignIn() {
 }
 
 /**
- * The sentence to show for a failed request.
+ * The sentence to show for a failed sign-in.
  *
  * A failure arrives either as a thrown `ApiError` (which is what `api()` does for `ok:false`)
  * or as a returned object, and both carry the server's `code` when there is one. The code is
- * translated; the server's own wording is only a last resort, because it is an internal
- * English phrase in a dashboard that may be in another language.
+ * translated; an unknown one falls back to a sign-in sentence, not to `error.refresh`.
+ * Using the refresh fallback here named the wrong operation: a refused sign-in read as
+ * "Could not refresh", which sent the reader looking at the balance instead of the login.
  *
  * @param {unknown} error - a thrown ApiError.
  * @returns {string}
  */
 function failureMessage(error) {
-  if (error?.code !== undefined) return refreshError({ code: error.code });
-  return String(error?.message ?? error);
+  const code = typeof error?.code === 'string' && error.code !== '' ? error.code : undefined;
+  if (code !== undefined) {
+    const key = `account.refreshError.${code}`;
+    const translated = t(key);
+    if (translated !== key) return translated;
+  }
+  return t('error.signin');
 }
 
 /**

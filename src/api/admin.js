@@ -557,8 +557,11 @@ export function completeLogin(db, runtime, account, options = {}) {
     detail: saved.created ? 'account created' : 'logged in',
   });
   runtime.log?.(`logged in as ${username} (${saved.created ? 'new account' : 'existing account'})`);
-  // Allowance is a network call; it must not delay the redirect.
-  void refreshAllowance(db, runtime, username);
+  /*
+   * No allowance read here. The dashboard asks for one as soon as it loads, and starting a
+   * second read from the login path made the two run at the same time: a slow refusal could
+   * clear the balance the first request was already painting. One reader is enough.
+   */
   return {
     username,
     created: saved.created,
@@ -686,13 +689,44 @@ function isBalanceLow(allowance) {
 }
 
 /**
+ * Refreshes already in flight, one per account.
+ *
+ * The dashboard can ask for the same account twice at once - its first load and a manual
+ * refresh, or two tabs - so two `checkKey` calls used to race: a slow refusal could land
+ * after a fast success and clear the balance the page had just painted. Sharing the promise
+ * makes those callers one read, and leaves the last word with the only request in flight.
+ */
+const allowanceRefreshes = new Map();
+
+/**
  * Re-read one account's DeepAI allowance and cache it.
+ *
+ * Concurrent callers for the same account share one upstream read. The map entry is
+ * removed when the shared promise settles, whether it succeeded or failed.
  *
  * @param {import('node:sqlite').DatabaseSync} db
  * @param {object} runtime
  * @param {string} username - which account to refresh.
+ * @returns {Promise<{ok: boolean, allowance?: object, code?: string, error?: string}>}
  */
-export async function refreshAllowance(db, runtime, username) {
+export function refreshAllowance(db, runtime, username) {
+  const running = allowanceRefreshes.get(username);
+  if (running !== undefined) return running;
+  const task = readAllowance(db, runtime, username).finally(() => {
+    if (allowanceRefreshes.get(username) === task) allowanceRefreshes.delete(username);
+  });
+  allowanceRefreshes.set(username, task);
+  return task;
+}
+
+/**
+ * The one upstream read behind `refreshAllowance`.
+ *
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {object} runtime
+ * @param {string} username
+ */
+async function readAllowance(db, runtime, username) {
   const account = readAccount(db, username);
   if (account === undefined) return { ok: false, code: 'no-account', error: 'Not signed in.' };
   const check = await checkKey(account.apiKey, AbortSignal.timeout(15_000));

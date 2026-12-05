@@ -132,6 +132,10 @@ Set `TRUST_PROXY=1` when terminating TLS in front of the gateway. It enables
 `X-Forwarded-*` handling and marks the session cookie `Secure`. Leave it off for
 plain-HTTP localhost, where a `Secure` cookie would never be sent.
 
+The cross-origin guard reads `X-Forwarded-Proto` directly, so a TLS proxy does not make
+the gateway refuse its own sign-in page when this is unset. Setting it is still what
+marks the cookie `Secure` and lets rate limiting see the client address.
+
 ## Signing in
 
 There is one way in, and it is DeepAI's own sign-in page. Nothing here asks anyone to open the
