@@ -1580,6 +1580,23 @@ await checkAsync('/ serves the dashboard shell and nothing else is browser-navig
       `the shell must carry the sign-in address DeepAI is told about (${signIn.callbackUrl})`);
     assert.ok(signIn.callbackUrl.endsWith(`:${port}/callback`),
       'and that address is this gateway port');
+    assert.ok(shellHtml.includes('data-github-notice="1"'),
+      'the shell opts the client into the project notice');
+
+    /*
+     * The notice has to be switchable off at the document, not only in the client: an
+     * operator setting `GITHUB_NOTICE=0` should not ship the attribute that asks for it.
+     */
+    const quiet = createApp(fresh, { log: () => {}, logRequests: false, githubNotice: false });
+    const quietServer = quiet.listen(0, '127.0.0.1');
+    await new Promise((resolve) => quietServer.once('listening', resolve));
+    try {
+      const quietHtml = await fetch(`http://127.0.0.1:${quietServer.address().port}/`).then((response) => response.text());
+      assert.ok(!quietHtml.includes('data-github-notice'),
+        'GITHUB_NOTICE=0 must leave the notice out of the shell');
+    } finally {
+      await new Promise((resolve) => quietServer.close(resolve));
+    }
 
     // A deep link must return the shell, not a bare 404 page.
     const deep = await fetch(`${base}/keys`);
@@ -3907,6 +3924,8 @@ await checkAsync('the defaults a fresh clone gets are the documented ones', asyn
   assert.ok(!('callbackLogin' in defaults), 'the sign-in is not a setting');
   assert.equal(defaults.forgetAccountAfterDays, 0, 'retention is opt-in');
   assert.equal(defaults.logRequests, true);
+  assert.equal(defaults.githubNotice, true, 'the GitHub notice is on unless asked off');
+  assert.equal(config({ GITHUB_NOTICE: '0' }).githubNotice, false, 'GITHUB_NOTICE=0 turns it off');
 
   // Every setting the code reads is offered in `.env.example`, and nothing else is: an
   // example that drifts is worse than none, because it looks authoritative.

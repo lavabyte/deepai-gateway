@@ -607,6 +607,48 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !$('modal').hidden) closeModal();
 });
 
+/**
+ * Point a visitor at the project's source.
+ *
+ * Shown on every document load, not remembered in storage: the request is a notice on
+ * each open, and the server's `GITHUB_NOTICE` switch is what an operator uses to turn
+ * it off. `OK`, the close button, Escape and the backdrop all dismiss it. `Open` is a
+ * real link, so a popup blocker cannot swallow it, and it closes the notice behind it.
+ */
+function showProjectNotice() {
+  if (document.body.dataset.githubNotice !== '1') return;
+
+  const body = document.createElement('div');
+  body.className = 'stack';
+
+  const text = document.createElement('p');
+  text.className = 'card__sub';
+  text.textContent = t('projectNotice.body');
+
+  const actions = document.createElement('div');
+  actions.className = 'row row--right mt-3';
+
+  const open = document.createElement('a');
+  open.className = 'btn btn--primary';
+  open.href = 'https://github.com/lavabyte/deepai-gateway';
+  open.target = '_blank';
+  open.rel = 'noopener noreferrer';
+  open.textContent = t('projectNotice.open');
+  open.addEventListener('click', closeModal);
+
+  const ok = document.createElement('button');
+  ok.type = 'button';
+  ok.className = 'btn btn--ghost';
+  ok.textContent = t('projectNotice.ok');
+  ok.addEventListener('click', closeModal);
+
+  actions.append(open, ok);
+  body.append(text, actions);
+  openModal(t('projectNotice.title'), body);
+  // `openModal` focuses the first button, which is `OK`; Enter dismisses rather than
+  // navigating away, and Tab still reaches the repository link.
+}
+
 /** Small helper to build a form field. */
 function field(label, control, hint) {
   const wrap = document.createElement('div');
@@ -2676,4 +2718,6 @@ document.addEventListener('visibilitychange', () => {
   await render({ refreshAccount: false });
   // Keep the balance fresh, for as long as this tab is the one being looked at.
   syncAccountPoll();
+  // Every document load gets the notice; dismissing it is deliberately not remembered.
+  showProjectNotice();
 })();

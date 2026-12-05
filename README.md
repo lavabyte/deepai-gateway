@@ -88,6 +88,7 @@ each one; `npm start` reads `.env`, so nothing has to be exported in your shell.
 | `HOST` | `0.0.0.0` | Listen address: every interface. Set `127.0.0.1` for this host only |
 | `DATABASE` | `./data/deepai.db` | SQLite file |
 | `TRUST_PROXY` | unset | Set `1` behind a TLS proxy: trust `X-Forwarded-*` and set `Secure` cookies |
+| `GITHUB_NOTICE` | `1` | Show the project notice on every dashboard load. Set `0` to hide it |
 | `FORGET_ACCOUNT_AFTER_DAYS` | `0` | Forget accounts nobody has used for this many days - see [Retention](#retention). `0` (the default) forgets nothing |
 | `LOG_REQUESTS` | `1` | Set `0` to silence per-request logging |
 | `PRICING_CACHE` | `./data/pricing.json` | Where the fetched price table is cached |

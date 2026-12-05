@@ -48,6 +48,12 @@ export function config(env = process.env) {
     // Trust `X-Forwarded-*` and mark cookies `Secure` when behind TLS.
     trustProxy: env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true',
     /*
+     * A notice on every dashboard load pointing at the project's repository. On by
+     * default: someone running a copy should be able to find the source, issues and
+     * updates. `GITHUB_NOTICE=0` (or `false`) hides it.
+     */
+    githubNotice: !['0', 'false'].includes(String(env.GITHUB_NOTICE ?? '').toLowerCase()),
+    /*
      * Forget accounts nobody has used for this many days. Off unless asked for: the
      * default of 0 removes nothing, so a deployment has to opt in deliberately. A
      * negative or unparsable value is treated as off rather than as "everything".
@@ -95,6 +101,8 @@ export function createApp(db, options = {}) {
     logRequests: options.logRequests !== false,
     // The key cap for this deployment, or `undefined` to fall back to the default.
     maxKeys: options.maxKeys,
+    // On unless explicitly disabled; the shell tells the client whether to show it.
+    githubNotice: options.githubNotice !== false,
   };
 
   const app = express();
@@ -348,6 +356,8 @@ app.use('/api/login/complete', express.json({ limit: LOGIN_BODY_LIMIT }));
       `data-callback-url="${escapeHtml(loopbackCallbackUrl(advertisedCallbackPort(req.socket?.localPort)))}"`,
     ];
     if (drawn.page !== undefined) attributes.push(`data-page="${escapeHtml(drawn.page)}"`);
+    // The client only opens the notice when the server says this deployment wants it.
+    if (runtime.githubNotice) attributes.push('data-github-notice="1"');
     return readFileSync(join(HERE, 'public', 'index.html'), 'utf8')
       .replace('href="/app.css"', `href="/${assetVersion('app.css')}"`)
       .replace('src="/app.js"', `src="/${assetVersion('app.js')}"`)
